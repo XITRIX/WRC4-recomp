@@ -46,12 +46,14 @@ asset writes and original-backed deletion are unsupported. Save-directory
 redirection must not redirect all settings, logs and temporary files.
 
 At the documented November 17 startup checkpoint, the 151,774-function base
-lift plus 35 supplemental entries (363 instructions) builds as native ARM64.
+lift builds as native ARM64. The current generated registry adds 77 supplemental
+entries (1,585 instructions), including entries awaiting the next startup run.
 DLL/CRT initialization, WinMain and noninteractive configuration pass. Native
-startup creates a 640×480 Metal-backed D3D9 window/device, reaches real
-XAudio2/XACT COM factories, and presents a loading indicator. The latest logged
-run stops at missing guest target `0x006481F2` during loading. The menu has not
-been reached. Treat
+startup creates a 640×480 Metal-backed D3D9 window/device, initializes FACT,
+executes original guest XAPO LockForProcess and enabled Process callbacks, and
+presents an animated loading indicator (frames 1/120/240/360 captured).
+The latest inspected run stops at missing guest target `0x00768260`, a thin
+vtable jump stub now seeded for rebuilding. The menu has not been reached. Treat
 `docs/STATUS.md` as an evidence checkpoint, and confirm the latest local log
 before repeating a blocker or claiming a new milestone. Change source/config,
 then relift/rebuild as needed; do not patch generated guest C to skip failures.
@@ -67,6 +69,11 @@ three-argument audio-device GUID query. Foreign native callbacks need their own
 guest CPU/TEB/TLS through `rt::attach_foreign_thread` and balanced detach, never
 the main thread's CPU. BSTRs and VARIANTs require guest32 ownership and raw UTF16
 semantics, including embedded NULs; unsupported conversions must return errors.
+Guest XAPO adapters must call the public stdcall interfaces, preserve adjusted
+IXAPOParameters pointers and COM ownership, and marshal guest32 format/buffer
+descriptors. Private effect methods may use ECX/thiscall; let the original public
+wrapper invoke them. Preserve in-place PCM aliasing and preallocate processing
+buffers at LockForProcess; do not discard effects or substitute silent success.
 
 ## Useful checks
 

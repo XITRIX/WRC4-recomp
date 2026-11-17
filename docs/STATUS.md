@@ -4,7 +4,8 @@ Evidence checkpoint: November 17, 2026. The complete default lift compiles and
 links as a native ARM64 macOS executable. All selected DLLs initialize, and
 startup enters WRC4.exe at `0x0062DDEC`, reaches WinMain, and completes the
 original noninteractive configuration initialization. It creates a native
-640×480 Metal-backed D3D9 window/device and presents a real loading indicator.
+640×480 Metal-backed D3D9 window/device and presents an animated loading indicator.
+Original guest audio effects lock and execute enabled processing through FAudio.
 It has not reached the game menu. Gameplay, audible game output, saves and
 controller behavior remain unvalidated.
 
@@ -30,7 +31,7 @@ The supplied Steam files are read locally and never tracked or uploaded.
 - Direct3D 9 guest bridge and Apple/Switch platform infrastructure inherited
   from Dirt2. Dirt2 guest-address hooks, fixed shader packs and worker-map patches
   are removed. Configured paths are DXVK/MoltenVK on Apple, DXVK/NVK on Switch 1
-  and DXVK/OunceVK on Switch 2. The macOS run presents its first loading frame;
+  and DXVK/OunceVK on Switch 2. The macOS run presents animated loading frames;
   menu rendering and the other platform paths remain unvalidated.
 - Win32 compatibility added for startup includes module/CRT services, memory and
   synchronization, Global/Local memory, files/profile/version resources, mapped
@@ -40,9 +41,10 @@ The supplied Steam files are read locally and never tracked or uploaded.
   hardware on Play, so capability enumeration does not acquire every host device.
 - Native XAudio2.7/XACT3.7 engines, banks/cues/waves, streaming and reverb use the
   pinned SDL3 FAudio/FACT backend. The supplied menu XWB produces nonzero mixer
-  samples in a separate test. Actual startup reaches the XACT and XAudio COM
-  factories successfully; complete game audio initialization and playback remain
-  unvalidated.
+  samples in a separate test. Actual startup initializes FACT with the original
+  global settings and runs original guest XAPO effects through FAudio, including
+  enabled Process callbacks on a separate audio thread. Audible game output
+  remains unvalidated.
 - DirectShow filter-graph playback backed by real ASF/WMV/WMA decoding. Real
   menu-background and intro files pass independent guest-COM RGB/PCM delivery,
   pause, seek, rewind and EOF checks. Engine integration remains unobserved.
@@ -63,9 +65,10 @@ The supplied Steam files are read locally and never tracked or uploaded.
 ## Current default lift
 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
-The current native build adds 35 observed supplemental entries (363 instructions),
-giving 151,809 combined function-table entries and 7,028,481 instructions in the
-module metadata. Selective replacement bodies are recorded separately; these
+The current generated registry adds 77 supplemental entries (1,585 instructions),
+giving 151,851 combined function-table entries and 7,029,703 instructions in the
+module metadata. This includes entries awaiting the next build/run; generated
+entries alone do not prove execution. Selective replacement bodies are recorded separately; these
 metadata totals do not count replacement instructions as additional discovered
 code. None of these counts measures executed coverage.
 
@@ -102,18 +105,25 @@ enumerates graphics/audio devices and completes the original configuration
 initializer, including the MSXML string-table parser. Private `Temp/Wrc4` cache
 cleanup succeeds. Startup reads the installation archives, creates the actual
 640×480 D3D9 device through DXVK/MoltenVK/Metal, and successfully constructs the
-real XACT3.7 and XAudio2.7 COM engines.
+real XACT3.7 and XAudio2.7 COM engines. FACT initialization returns success using
+the original 2,130-byte global settings. The original custom effects' public
+LockForProcess and enabled Process methods now execute successfully through the
+guest32 FAPO adapter. This fixes the earlier failed custom effect chain and the
+resulting missing DSP-line/null RMS lookup; no effect is bypassed.
 
 The original inflate computed-jump failure at `0x008D3D33` was resolved by a
 selective complete-function relift, without bypassing decompression. The native
-run then executed its first D3D9 Present. The local capture at
-`build/screenshots/frame_000001.png` shows a black 640×480 loading screen with
-white/gray bars at the bottom left. It is a loading indicator, not the menu.
-Captures stay ignored and are not source-repository assets.
+run then executed its first D3D9 Present. Local captures at frames 1, 120, 240
+and 360 show changing white/gray bars at the bottom left of the black 640×480
+loading screen. The captures demonstrate an animated loading indicator; the
+menu remains unreached. Captures stay under ignored `build/screenshots/` and
+are not source-repository assets.
 
 The latest inspected `build/boot.log` ends on worker-thread unknown target
-`0x006481F2` (return address `0x00BFB849`) during loading. Supplemental/selective
-lifting work continues; a successful build or generated replacement alone does
+`0x00768260` (return address `0x00820459`), a thin vtable jump stub during loading.
+That entry is seeded for rebuilding; its successful execution is not yet
+established at this checkpoint. Supplemental/selective lifting work continues;
+a successful build or generated replacement alone does
 not establish that the next run passes this boundary. Observed missing entries
 are managed by `config/main/entries.txt` and `tools/supplement_game.py`; selective
 replacement preserves the original image and replaces the affected generated
@@ -171,8 +181,18 @@ and do not distribute them. Local passing results cover:
   callbacks on independently attached guest thread contexts and native reverb
   (`tests/native_audio`). A local original menu XWB streaming test produces
   nonzero PCM under SDL dummy audio. This does not demonstrate audible playback
-  from the running game. Arbitrary guest FAPOs, custom asynchronous XACT I/O and
-  several loose-wave/debug interfaces remain unsupported.
+  from the running game. Custom asynchronous XACT I/O and several
+  loose-wave/debug interfaces remain unsupported.
+- Real guest IXAPO2.7/IXAPOParameters COM ownership, adjusted interface pointers,
+  registration properties, supported/nearest formats, initialization/reset/frame
+  calculations, repeat locks and in-place/separate enabled/disabled PCM processing
+  (`tests/native_audio`). The production FAudio submix routes PCM through a guest
+  gain effect and verifies transformed output, canaries, balanced teardown,
+  preserved CPU state and independent callback TEB. The adapter bounds locked
+  buffers to 64 inputs/outputs, 64 channels and 64 MiB per direction, and effect
+  parameters to 64 KiB; unsupported sizes fail explicitly. The normal and
+  trace-enabled production harnesses pass. This complements observed original
+  game effect callbacks without establishing final menu sound.
 - Real ASF/WMV/WMA decoding and guest DirectShow delivery, pause/seek/rewind/EOF
   checks for the supplied menu background and intro (`tests/video`). The intro produces real
   nonzero audio; the menu-background source itself is silent. Engine-driven
@@ -207,7 +227,8 @@ subset of host checks without fetching or uploading proprietary inputs.
 - Exercise the original D3DX9 effects/texture paths and any shader compiler
   dependency; neither their presence nor completed CRT startup proves them.
 - Validate the real engine's DirectShow and XAudio2.7/XACT3.7 integration; other
-  APIs remain subject to runtime evidence.
+  media/playback paths remain subject to runtime evidence beyond successful
+  audio initialization and effect processing.
 - Validate graphics, audible game output, input, saves and a complete playable
   stage on macOS.
 - Build, sign/install and test on iOS devices. Build with the Switch 1 and
@@ -222,3 +243,12 @@ list unresolved host imports without starting SDL/graphics or guest startup.
 Exit 3 means modules mapped but host APIs remain unresolved; exit 1 reports a
 loading failure. Re-run it against the current binary rather than reusing an
 older import count.
+
+For a bounded windowed diagnostic, use
+`python3 tools/run_macos.py --seconds 15 --screenshots --sample-after 5`.
+The helper selects private `build/run/data`, preserves previous boot logs, and
+saves backbuffers under `build/screenshots/`. `--trace` enables API/audio COM
+type, slot, argument, caller and result diagnostics; it is disabled by default.
+The renderer dumps the first backbuffer and every 120th Present by default;
+`--screenshot-every` and `--screenshot-count` control that capture span. A timeout
+or a moving loading indicator does not satisfy the required menu milestone.

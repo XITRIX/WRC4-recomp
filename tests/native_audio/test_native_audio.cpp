@@ -87,6 +87,76 @@ void bank_check(uint32_t engine,const std::vector<uint8_t>& bytes,bool streaming
  assert(call(wave,4,{output})==0);
  assert(call(wave,0)==0);assert(call(bank,0)==0);
 }
+uint32_t test_xapo=0;
+std::atomic<unsigned> xapo_processes{0},xapo_unlocks{0};
+std::atomic<uint32_t> xapo_teb{0};
+std::atomic<float> xapo_gain{0.5f};
+bool xapo_locked=false,nearest_format=false;
+uint32_t xapo_base(uint32_t p){assert(p==test_xapo||p==test_xapo+8);return test_xapo;}
+void xapo_qi(X86* c){const shim::Args a{c};uint32_t base=xapo_base(a[0]);auto iid=shim::audio::guid(a[1]);
+ uint32_t result=iid==shim::audio::iid_xapo27||iid==shim::audio::unknown?base:iid==shim::audio::iid_xapo_parameters27?base+8:0;
+ wr32(a[2],result);if(result)wr32(base+4,rd32(base+4)+1);c->eax=result?0:0x80004002;c->esp+=16;
+}
+void xapo_addref(X86* c){uint32_t base=xapo_base(rd32(c->esp+4));c->eax=rd32(base+4)+1;wr32(base+4,c->eax);c->esp+=8;}
+void xapo_release(X86* c){uint32_t base=xapo_base(rd32(c->esp+4));assert(rd32(base+4)>0);c->eax=rd32(base+4)-1;wr32(base+4,c->eax);c->esp+=8;}
+void xapo_properties(X86* c){const shim::Args a{c};assert(a[0]==test_xapo);uint32_t p=rt::heap_alloc(sizeof(FAPORegistrationProperties),true);
+ wr32(p+1048,0x1F);wr32(p+1052,1);wr32(p+1056,1);wr32(p+1060,1);wr32(p+1064,1);wr32(a[1],p);c->eax=0;c->esp+=12;
+}
+void xapo_format(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&rd16(a[1]+2)==2&&rd16(a[2]+2)==2);
+ if(nearest_format&&a[3]){uint32_t p=rt::heap_alloc(18);std::memcpy(rt::host_ptr(p),rt::host_ptr(a[2]),18);wr32(a[3],p);c->eax=0x88970001;}
+ else c->eax=0;c->esp+=20;
+}
+void xapo_initialize(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&a[2]==4);xapo_gain=shim::audio::number(rd32(a[1]));c->eax=0;c->esp+=16;}
+void xapo_reset(X86* c){assert(rd32(c->esp+4)==test_xapo);c->esp+=8;}
+void xapo_lock(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&a[1]==1&&a[3]==1&&!xapo_locked);
+ assert(rd16(rd32(a[2])+2)==2&&rd16(rd32(a[4])+2)==2&&rd32(a[2]+4)>0&&rd32(a[4]+4)>0);xapo_locked=true;c->eax=0;c->esp+=24;
+}
+void xapo_unlock(X86* c){assert(rd32(c->esp+4)==test_xapo&&xapo_locked);xapo_locked=false;++xapo_unlocks;c->esp+=8;}
+void xapo_process(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&xapo_locked&&a[1]==1&&a[3]==1);
+ assert(c==rt::current_cpu()&&c->fs_base==rt::current_teb());xapo_teb=c->fs_base;++xapo_processes;
+ uint32_t src=rd32(a[2]),dst=rd32(a[4]),frames=rd32(a[2]+8);assert((src&15)==0&&(dst&15)==0);
+ for(uint32_t i=0;i<frames*2;++i){float v=shim::audio::number(rd32(src+i*4));shim::audio::put_float(dst+i*4,v*(a[5]?xapo_gain.load():1.0f));}
+ wr32(a[4]+4,rd32(a[2]+4));wr32(a[4]+8,frames);c->esp+=28;
+}
+void xapo_frames(X86* c){assert(rd32(c->esp+4)==test_xapo);c->eax=rd32(c->esp+8);c->esp+=12;}
+void xapo_set(X86* c){const shim::Args a{c};assert(a[0]==test_xapo+8&&a[2]==4);xapo_gain=shim::audio::number(rd32(a[1]));c->esp+=16;}
+void xapo_get(X86* c){const shim::Args a{c};assert(a[0]==test_xapo+8&&a[2]==4);shim::audio::put_float(a[1],xapo_gain.load());c->esp+=16;}
+void xapo_check(uint32_t xa,uint32_t master,uint32_t out,uint32_t format){
+ using namespace shim::audio;
+ test_xapo=rt::heap_alloc(16,true);wr32(test_xapo,shim::make_vtable({xapo_qi,xapo_addref,xapo_release,xapo_properties,xapo_format,xapo_format,xapo_initialize,xapo_reset,xapo_lock,xapo_unlock,xapo_process,xapo_frames,xapo_frames}));
+ wr32(test_xapo+4,1);wr32(test_xapo+8,shim::make_vtable({xapo_qi,xapo_addref,xapo_release,xapo_set,xapo_get}));wr32(test_xapo+12,0xCAFEF00D);
+ bool parameters=false;FAPO* adapter=guest_effect(test_xapo,parameters);assert(adapter&&parameters&&rd32(test_xapo+4)==3);
+ FAPORegistrationProperties* props=nullptr;assert(adapter->GetRegistrationProperties(adapter,&props)==0&&props->Flags==0x1F);std::free(props);
+ FAudioWaveFormatEx f{};f.wFormatTag=3;f.nChannels=2;f.nSamplesPerSec=48000;f.nAvgBytesPerSec=384000;f.nBlockAlign=8;f.wBitsPerSample=32;
+ FAudioWaveFormatEx* supported=reinterpret_cast<FAudioWaveFormatEx*>(uintptr_t(1));
+ assert(adapter->IsInputFormatSupported(adapter,&f,&f,&supported)==0&&supported==reinterpret_cast<FAudioWaveFormatEx*>(uintptr_t(1)));
+ nearest_format=true;assert(adapter->IsOutputFormatSupported(adapter,&f,&f,&supported)==0x88970001&&supported->nChannels==2);std::free(supported);nearest_format=false;
+ float gain=0.25f;assert(adapter->Initialize(adapter,&gain,4)==0);assert(adapter->CalcInputFrames(adapter,19)==19&&adapter->CalcOutputFrames(adapter,23)==23);
+ FAPOLockForProcessBufferParameters lock{&f,8};assert(adapter->LockForProcess(adapter,1,&lock,1,&lock)==0);
+ assert(adapter->LockForProcess(adapter,1,&lock,1,&lock)==0);
+ float input[16],output[18];std::fill(std::begin(input),std::end(input),0.8f);std::fill(std::begin(output),std::end(output),123.0f);
+ FAPOProcessBufferParameters in{input,FAPO_BUFFER_VALID,8},dest{output,FAPO_BUFFER_VALID,8};
+ X86 saved=*cpu;adapter->Process(adapter,1,&in,1,&dest,1);assert(!std::memcmp(&saved,cpu,sizeof saved));
+ assert(std::abs(output[0]-0.2f)<0.00001f&&output[16]==123.0f&&output[17]==123.0f);
+ dest={input,FAPO_BUFFER_VALID,8};adapter->Process(adapter,1,&in,1,&dest,0);assert(std::abs(input[0]-0.8f)<0.00001f);
+ adapter->SetParameters(adapter,&gain,4);float got=0;adapter->GetParameters(adapter,&got,4);assert(got==gain);
+ adapter->Reset(adapter);adapter->UnlockForProcess(adapter);adapter->Release(adapter);assert(rd32(test_xapo+4)==1&&!xapo_locked);
+ // Exercise the exact observed SetEffectChain and CreateSubmixVoice routes.
+ uint32_t desc=rt::heap_alloc(12,true),chain=rt::heap_alloc(8,true);wr32(desc,test_xapo);wr32(desc+4,0);wr32(desc+8,2);wr32(chain,1);wr32(chain+4,desc);
+ assert(call(master,2,{chain})==0&&rd32(test_xapo+4)==3);assert(call(master,2,{0})==0&&rd32(test_xapo+4)==1);
+ wr32(desc+4,1);assert(call(xa,9,{out,2,48000,0,0,0,chain})==0);uint32_t submix=rd32(out);assert(submix&&rd32(test_xapo+4)==3);
+ uint32_t parameter=rt::heap_alloc(8,true);wr32(parameter,fbits(0.25f));wr32(parameter+4,0xF00DBABE);
+ assert(call(submix,6,{0,parameter,4,0})==0&&call(submix,7,{0,parameter,4})==0&&rd32(parameter+4)==0xF00DBABE);
+ uint32_t sends=rt::heap_alloc(16,true);wr32(sends,1);wr32(sends+4,sends+8);wr32(sends+12,submix);
+ assert(call(xa,8,{out,format,0,fbits(2),0,sends,0})==0);uint32_t source=rd32(out);
+ uint32_t pcm=rt::heap_alloc(4800*4);for(unsigned i=0;i<4800*2;++i)wr16(pcm+i*2,20000);
+ uint32_t buffer=rt::heap_alloc(36,true);wr32(buffer,0x40);wr32(buffer+4,4800*4);wr32(buffer+8,pcm);
+ output_peak=0;xapo_teb=0;unsigned before=xapo_processes;
+ assert(call(source,21,{buffer,0})==0&&call(source,19,{0,0})==0);wait_audio(0.15f);
+ assert(output_peak<0.154f&&xapo_processes>before&&xapo_teb&&xapo_teb!=cpu->fs_base);
+ assert(call(source,18)==0&&call(submix,18)==0&&rd32(test_xapo+4)==1&&!xapo_locked&&rd32(test_xapo+12)==0xCAFEF00D);
+ assert(xapo_unlocks==3);std::puts("Guest XAPO COM ownership, format conversion, in-place/separate PCM, parameters and real FAudio submix processing passed");
+}
 }
 int main(int argc,char**argv){
  SDL_SetHint(SDL_HINT_AUDIO_DRIVER,"dummy");assert(rt::mem_init());cpu=rt::create_main_thread();
@@ -121,6 +191,7 @@ int main(int argc,char**argv){
  assert(buffer_ends==1&&callback_calls>0&&callback_teb&&callback_teb!=cpu->fs_base);
  wr32(out+16,0xDEADBEEF);uint32_t state_rc=call(source,25,{out});assert(state_rc==0&&rd32(out+4)==0&&rd32(out+8)==0&&rd32(out+12)==0&&rd32(out+16)==0xDEADBEEF); // EOS resets SamplesPlayed.
  assert(call(source,18)==0);
+ xapo_check(xa,master,out,format);
  uint32_t engine=create(cls_fact,iid_fact),params=rt::heap_alloc(44,true);wr32(params,250);wr32(params+28,rt::alloc_thunk(notification_callback));wr32(params+36,xa);wr32(params+40,master);
  assert(call(engine,6,{params})==0);assert(call(engine,5,{out})==0&&rd32(out+4)==48000);
  uint32_t global=rt::guest_strdup("Global");assert(call(engine,17,{global})!=0xFFFF);

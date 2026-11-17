@@ -62,8 +62,15 @@ record](../third_party/faudio/README.md) and [zlib license](../third_party/faudi
 
 The FAudio backend is built for SDL3. Its native XAudio2/XACT implementation is
 wrapped by project guest32 marshaling rather than overlaid on guest structures.
-Arbitrary guest effect interfaces and the full XACT debug/authoring surface are
-not implemented. macOS component mixing/streaming tests have run; routing the
+The project guest FAPO adapter calls the original public IXAPO2.7 and optional
+IXAPOParameters interfaces, with real COM ownership, guest32 descriptors and
+aligned PCM transfer. Interface contracts follow the [Microsoft XAPO
+documentation](https://learn.microsoft.com/en-us/windows/win32/api/xapo/nn-xapo-ixapo)
+and the public 2.7 interface identifiers in [Wine's xapo.idl](https://github.com/wine-mirror/wine/blob/master/include/xapo.idl);
+no proprietary DSP implementation is copied into the bridge. Synthetic gain
+effects test actual FAudio mixing, and native startup now invokes the original
+guest effects. The full XACT debug/authoring surface remains unsupported.
+macOS component mixing/streaming tests have run; routing the
 dependency helper for iOS/Switch/Switch 2 does not establish a device-tested port.
 
 FFmpeg build flags in `tools/scripts/build_deps.sh` select the needed public

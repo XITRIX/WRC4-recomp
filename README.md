@@ -5,8 +5,9 @@ WRC 4 from x86 to portable C, using the DiRT 2 recompilation toolchain.
 The targets are **macOS ARM64, iOS ARM64, Nintendo Switch, and Switch 2**.
 The complete default lift builds as a native ARM64 macOS executable. Startup
 passes DLL/CRT initialization, reaches WinMain, completes the original
-configuration initializer, and presents a real 640×480 loading frame through
-the Metal-backed D3D9 window/device. Startup is still blocked by missing guest
+configuration initializer, and presents an animated 640×480 loading indicator
+through the Metal-backed D3D9 window/device. Original guest audio effects now
+execute through the real FAudio mixer. Startup is still blocked by missing guest
 code during loading. The game menu has not been reached; gameplay has not been
 validated.
 
@@ -43,10 +44,10 @@ writes a combined source list and module registry under `generated/`.
 have conflicting preferred bases: the launcher is lifted at `0x20000000` and the
 runtime applies its HIGHLOW relocations to the original file in memory. The
 original files are never patched. D3DX9 is lifted at `0x30000000`. The current
-base lift contains 151,774 functions. The current startup build adds 35 observed
-supplemental entries (363 instructions), giving 151,809 combined function-table
-entries. These discovery counts include false entry points and do not measure
-executed coverage.
+base lift contains 151,774 functions. The current generated registry adds 77
+supplemental entries (1,585 instructions), giving 151,851 combined function-table
+entries; some entries are pending the next startup run. These discovery counts
+include false entry points and do not measure executed coverage.
 
 Steam imports use a native offline profile with persistent local stats and
 achievements. Online services, overlay and DLC are unavailable. The original
@@ -54,8 +55,10 @@ Steam DLL remains an optional analysis input in `config/optional-modules.json`,
 alongside `D3DCompiler_43.dll`; neither is in the default module registry. D3DX9
 effects, texture and compiler paths have not yet been validated by the game.
 DirectShow WMV/WMA decoding and FAudio-backed XAudio2/XACT have independent
-component tests; the actual game reaches the audio COM factories, but its media
-playback remains unvalidated. Unsupported execution stops with diagnostics.
+component tests. Actual startup initializes FACT and runs the original guest
+XAPO effects, including enabled processing on an independently attached audio
+thread. Audible game output and engine video playback remain unvalidated.
+Unsupported execution stops with diagnostics.
 See [status](docs/STATUS.md) for the latest observed startup boundary.
 
 Windows settings, logs and temporary files use private storage selected by
@@ -122,13 +125,22 @@ python3 tools/project/audit_repo.py --require-game
 For fast startup debugging, configure with `-DWRC4_GENERATED_OPT_LEVEL=0`;
 normal builds default to optimization level 2.
 
+`python3 tools/run_macos.py --seconds 15 --screenshots` runs a bounded windowed
+diagnostic with private data under `build/run/data`. It writes `build/boot.log`,
+preserves older logs under `build/boot-history`, and dumps the first and periodic
+backbuffers under `build/screenshots`. Add `--trace` for Win32/audio COM arguments,
+results and callers, or `--sample-after 5` to capture native thread stacks while
+the process is alive. Captures and logs remain ignored; loading frames are not
+evidence that the menu has been reached.
+
 The synthetic module tests run the real lifter and loader without game data.
 They cover IAT dispatch, exports, rebasing, module/TLS initialization and invalid
 inputs. Separate production-source compatibility suites cover CRT calling
 conventions, memory/synchronization, mapped PE resources, version/profile data,
 logical window/GDI state, BSTR/VARIANT ownership, pugixml-backed MSXML, private
-file writes/deletes, XInput ordinal ABI, DirectSound/X3DAudio, XAudio2/XACT and
-DirectShow delivery. Audio tests use SDL's dummy driver and verify actual PCM
+file writes/deletes, XInput ordinal ABI, DirectSound/X3DAudio, XAudio2/XACT,
+original-style guest XAPO interfaces and DirectShow delivery. Audio tests use
+SDL's dummy driver and verify actual PCM
 samples; they do not establish audible game output. Tests decoding user-owned
 media read it locally and are separate from synthetic CI checks. These checks
 do not establish a working game renderer or menu. CI does not upload or fetch

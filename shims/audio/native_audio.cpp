@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -72,6 +73,7 @@ struct FileIO;
 struct Object {
  Type type;uint32_t guest=0;std::atomic<uint32_t> refs{1};
  FAudio* xa=nullptr;FAudioVoice* voice=nullptr;FACTAudioEngine* fact=nullptr;FAPO* effect=nullptr;uint32_t effect_count=0;
+ std::vector<uint32_t> effect_parameter_sizes;
  FACTSoundBank* soundbank=nullptr;FACTWaveBank* wavebank=nullptr;FACTCue* cue=nullptr;FACTWave* wave=nullptr;
  std::shared_ptr<Object> parent,external_master,external_xa;
  std::vector<uint8_t> storage;
@@ -139,17 +141,25 @@ uint32_t ref(const std::shared_ptr<Object>& o,bool add){
  erase(o);return 0;
 }
 bool no_effects(uint32_t p){return !p||(span(p,8)&&rd32(p)==0);}
-bool read_effects(uint32_t p,FAudioEffectChain& chain,std::vector<FAudioEffectDescriptor>& effects){
+FAPO* guest_effect(uint32_t guest,bool& parameters);
+bool read_effects(uint32_t p,FAudioEffectChain& chain,std::vector<FAudioEffectDescriptor>& effects,
+ std::vector<std::shared_ptr<FAPO>>& adapters,std::vector<uint32_t>& parameter_sizes){
  chain={};if(!p)return true;if(!span(p,8))return false;
  const uint32_t count=rd32(p),items=rd32(p+4);if(count>64||(count&&!span(items,uint64_t(count)*12)))return false;
- effects.resize(count);
+ effects.resize(count);parameter_sizes.resize(count);
  for(uint32_t i=0;i<count;++i){
   const uint32_t guest=rd32(items+i*12);auto effect=get(guest,Type::Effect);uint32_t channels=rd32(items+i*12+8);
-  if(!effect||!effect->effect||(channels!=1&&channels!=2&&channels!=6)||rd32(items+i*12+4)>1){
+  if(channels<1||channels>64||rd32(items+i*12+4)>1)return false;
+  FAPO* native=effect?effect->effect:nullptr;
+  if(native)parameter_sizes[i]=sizeof(FAudioFXReverbParameters);
+  else {bool parameters=false;native=guest_effect(guest,parameters);
+   if(native){adapters.emplace_back(native,[](FAPO* p){p->Release(p);});parameter_sizes[i]=parameters?65536:0;}
+  }
+  if(!native){
    if(g_trace)rt::log("audio effect chain rejected index=%u object=%08X vtable=%08X enabled=%u channels=%u native=%u",i,guest,span(guest,4)?rd32(guest):0,rd32(items+i*12+4),channels,bool(effect&&effect->effect));
    return false;
   }
-  effects[i]={effect->effect,int32_t(rd32(items+i*12+4)),channels};
+  effects[i]={native,int32_t(rd32(items+i*12+4)),channels};
  }
  chain.EffectCount=count;chain.pEffectDescriptors=effects.data();return true;
 }
@@ -179,6 +189,159 @@ struct CallbackThread {
  ~CallbackThread(){if(foreign)rt::detach_foreign_thread();}
 };
 X86* callback_cpu(){thread_local CallbackThread thread;return thread.cpu();}
+// Public IXAPO 2.7 ABI: IUnknown followed by the ten IXAPO methods.
+// https://learn.microsoft.com/windows/win32/api/xapo/nn-xapo-ixapo
+// The 2.7 interface IDs are also recorded in Wine's public include/xapo.idl.
+const Guid iid_xapo27={1,0xC0,0x0B,0xA9,0x97,0xE8,0x97,0xE8,0x55,0xE4,0x9E,0x47,0,0,0,0};
+const Guid iid_xapo_parameters27={1,0xC0,0x0B,0xA9,0x97,0xE8,0x97,0xE8,0x55,0xE4,0x9E,0x47,0,0,0,1};
+struct GuestMemory {
+ uint32_t allocation=0,address=0;uint32_t size=0;
+ GuestMemory()=default;
+ explicit GuestMemory(uint32_t bytes):size(bytes){
+  if(bytes>0x7FFFFFE0u)throw std::bad_alloc();
+  allocation=rt::heap_alloc(bytes+15,true);if(!allocation)throw std::bad_alloc();
+  address=(allocation+15)&~15u;
+ }
+ GuestMemory(const GuestMemory&)=delete;
+ GuestMemory& operator=(const GuestMemory&)=delete;
+ GuestMemory(GuestMemory&& other)noexcept:allocation(other.allocation),address(other.address),size(other.size){other.allocation=0;}
+ GuestMemory& operator=(GuestMemory&& other)noexcept{
+  if(this!=&other){if(allocation)rt::heap_free(allocation);allocation=other.allocation;address=other.address;size=other.size;other.allocation=0;}return *this;
+ }
+ ~GuestMemory(){if(allocation)rt::heap_free(allocation);}
+};
+uint32_t effect_invoke(uint32_t guest,unsigned slot,std::initializer_list<uint32_t> args){
+ X86* cpu=callback_cpu();if(!cpu||!span(guest,4))return INVALID;
+ uint32_t table=rd32(guest);if(!span(table+slot*4,4))return INVALID;
+ uint32_t target=rd32(table+slot*4);if(!rt::lookup(target))return NOTIMPL;
+ // Native FAudio is below a guest COM call on control threads. Preserve that
+ // guest context across the nested callback, including its flags and XMM/x87.
+ X86 saved=*cpu;uint32_t result=rt::invoke(cpu,target,args,true);*cpu=saved;return result;
+}
+uint32_t query_effect(uint32_t object,const Guid& iid){
+ GuestMemory memory(20);std::memcpy(rt::host_ptr(memory.address),iid.data(),16);
+ uint32_t rc=effect_invoke(object,0,{object,memory.address,memory.address+16});
+ return rc?0:rd32(memory.address+16);
+}
+uint32_t effect_callback(uint32_t guest,unsigned slot,std::initializer_list<uint32_t> args){
+ if(!span(guest,4)||!span(rd32(guest)+slot*4,4)||!rt::lookup(rd32(rd32(guest)+slot*4)))
+  rt::fatal("guest XAPO callback became invalid: object=%08X slot=%u",guest,slot);
+ return effect_invoke(guest,slot,args);
+}
+struct GuestEffect {
+ FAPO native{};std::atomic<int32_t> refs{1};uint32_t xapo=0,parameters=0;
+ struct Port {GuestMemory format,audio;uint32_t frames=0,align=0;};
+ std::vector<Port> input,output;GuestMemory input_descriptors,output_descriptors,parameter_data,parameter_result;
+ bool locked=false;std::atomic<bool> first_process{true};
+ explicit GuestEffect(uint32_t p,uint32_t params):xapo(p),parameters(params),parameter_data(65536),parameter_result(65536){
+  native.AddRef=[](void* p)->int32_t{return ++static_cast<GuestEffect*>(p)->refs;};
+  native.Release=[](void* p)->int32_t{auto* self=static_cast<GuestEffect*>(p);int32_t n=--self->refs;if(!n)delete self;return n;};
+  native.GetRegistrationProperties=[](void* p,FAPORegistrationProperties** out)->uint32_t{
+   if(!out)return POINTER;try{auto* self=static_cast<GuestEffect*>(p);GuestMemory result(4);
+   uint32_t rc=effect_callback(self->xapo,3,{self->xapo,result.address});uint32_t guest=rd32(result.address);
+   if(rc)return rc;
+   if(!span(guest,sizeof(FAPORegistrationProperties))){if(guest)rt::heap_free(guest);return INVALID;}
+   // XAPOAlloc/Free is CoTaskMemAlloc/Free; the guest allocator uses rt::heap.
+   auto* copy=static_cast<FAPORegistrationProperties*>(std::malloc(sizeof(FAPORegistrationProperties)));
+   if(copy)std::memcpy(copy,rt::host_ptr(guest),sizeof *copy);rt::heap_free(guest);
+   if(!copy)return NOMEMORY;*out=copy;return OK;}catch(const std::bad_alloc&){return NOMEMORY;}
+  };
+  native.IsInputFormatSupported=[](void* p,const FAudioWaveFormatEx* a,const FAudioWaveFormatEx* b,FAudioWaveFormatEx** out)->uint32_t{try{return static_cast<GuestEffect*>(p)->format_supported(4,a,b,out);}catch(const std::bad_alloc&){return NOMEMORY;}};
+  native.IsOutputFormatSupported=[](void* p,const FAudioWaveFormatEx* a,const FAudioWaveFormatEx* b,FAudioWaveFormatEx** out)->uint32_t{try{return static_cast<GuestEffect*>(p)->format_supported(5,a,b,out);}catch(const std::bad_alloc&){return NOMEMORY;}};
+  native.Initialize=[](void* p,const void* data,uint32_t bytes)->uint32_t{
+   if(bytes>(16u<<20)||(!data&&bytes))return INVALID;try{auto* self=static_cast<GuestEffect*>(p);GuestMemory copy(bytes);
+   if(bytes)std::memcpy(rt::host_ptr(copy.address),data,bytes);
+   return effect_callback(self->xapo,6,{self->xapo,bytes?copy.address:0,bytes});}catch(const std::bad_alloc&){return NOMEMORY;}
+  };
+  native.Reset=[](void* p){auto* self=static_cast<GuestEffect*>(p);effect_callback(self->xapo,7,{self->xapo});};
+  native.LockForProcess=[](void* p,uint32_t ni,const FAPOLockForProcessBufferParameters* in,uint32_t no,const FAPOLockForProcessBufferParameters* out)->uint32_t{
+   try{return static_cast<GuestEffect*>(p)->lock(ni,in,no,out);}catch(const std::bad_alloc&){return NOMEMORY;}
+  };
+  native.UnlockForProcess=[](void* p){static_cast<GuestEffect*>(p)->unlock();};
+  native.Process=[](void* p,uint32_t ni,const FAPOProcessBufferParameters* in,uint32_t no,FAPOProcessBufferParameters* out,int32_t enabled){static_cast<GuestEffect*>(p)->process(ni,in,no,out,enabled);};
+  native.CalcInputFrames=[](void* p,uint32_t n)->uint32_t{auto* self=static_cast<GuestEffect*>(p);return effect_callback(self->xapo,11,{self->xapo,n});};
+  native.CalcOutputFrames=[](void* p,uint32_t n)->uint32_t{auto* self=static_cast<GuestEffect*>(p);return effect_callback(self->xapo,12,{self->xapo,n});};
+  native.SetParameters=[](void* p,const void* data,uint32_t bytes){auto* self=static_cast<GuestEffect*>(p);
+   if(!self->parameters||bytes>self->parameter_data.size||(!data&&bytes))rt::fatal("invalid guest XAPO SetParameters");
+   if(bytes)std::memcpy(rt::host_ptr(self->parameter_data.address),data,bytes);
+   effect_callback(self->parameters,3,{self->parameters,self->parameter_data.address,bytes});
+  };
+  native.GetParameters=[](void* p,void* data,uint32_t bytes){auto* self=static_cast<GuestEffect*>(p);
+   if(!self->parameters||bytes>65536||(!data&&bytes))rt::fatal("invalid guest XAPO GetParameters");
+   effect_callback(self->parameters,4,{self->parameters,self->parameter_result.address,bytes});
+   if(bytes)std::memcpy(data,rt::host_ptr(self->parameter_result.address),bytes);
+  };
+ }
+ ~GuestEffect(){unlock();if(parameters)effect_callback(parameters,2,{parameters});if(xapo)effect_callback(xapo,2,{xapo});}
+ static GuestMemory format_copy(const FAudioWaveFormatEx* format){
+  if(!format||format->cbSize>4078)throw std::bad_alloc();GuestMemory copy(18+format->cbSize);
+  std::memcpy(rt::host_ptr(copy.address),format,copy.size);return copy;
+ }
+ uint32_t format_supported(unsigned slot,const FAudioWaveFormatEx* a,const FAudioWaveFormatEx* b,FAudioWaveFormatEx** out){
+  if(!a||!b||a->cbSize>4078||b->cbSize>4078)return INVALID;
+  GuestMemory first=format_copy(a),second=format_copy(b),result(4);
+  uint32_t rc=effect_callback(xapo,slot,{xapo,first.address,second.address,out?result.address:0});
+  // On S_OK the optional supported-format output remains untouched.
+  if(rc==0x88970001u&&out&&rd32(result.address)){
+   uint32_t at=rd32(result.address);if(!span(at,18)){rt::heap_free(at);return INVALID;}
+   uint32_t size=18+rd16(at+16);if(size>4096||!span(at,size)){rt::heap_free(at);return INVALID;}
+   auto* copy=static_cast<FAudioWaveFormatEx*>(std::malloc(size));if(copy)std::memcpy(copy,rt::host_ptr(at),size);rt::heap_free(at);
+   if(!copy)return NOMEMORY;*out=copy;
+  }return rc;
+ }
+ static bool prepare_ports(uint32_t n,const FAPOLockForProcessBufferParameters* parameters,std::vector<Port>& ports,GuestMemory& descriptions){
+  if(n>64||(n&&!parameters))return false;descriptions=GuestMemory(n*8);ports.reserve(n);
+  uint64_t total=0;
+  for(uint32_t i=0;i<n;++i){const auto* f=parameters[i].pFormat;
+   if(!f||f->cbSize>4078||!f->nBlockAlign||f->nChannels<1||f->nChannels>64)return false;
+   uint64_t capacity=uint64_t(parameters[i].MaxFrameCount)*f->nBlockAlign;total+=capacity;
+   if(total>(64u<<20))return false;Port port;port.format=format_copy(f);port.audio=GuestMemory(uint32_t(capacity));port.frames=parameters[i].MaxFrameCount;port.align=f->nBlockAlign;
+   wr32(descriptions.address+i*8,port.format.address);wr32(descriptions.address+i*8+4,port.frames);ports.push_back(std::move(port));
+  }return true;
+ }
+ uint32_t lock(uint32_t ni,const FAPOLockForProcessBufferParameters* in,uint32_t no,const FAPOLockForProcessBufferParameters* out){
+  if(locked)return OK; // IXAPO: subsequent locks leave the current configuration unchanged.
+  std::vector<Port> inputs,outputs;GuestMemory in_lock,out_lock;
+  if(!prepare_ports(ni,in,inputs,in_lock)||!prepare_ports(no,out,outputs,out_lock))return INVALID;
+  GuestMemory in_process(ni*12),out_process(no*12);
+  uint32_t rc=effect_callback(xapo,8,{xapo,ni,ni?in_lock.address:0,no,no?out_lock.address:0});
+  if(g_trace)rt::log("audio guest XAPO LockForProcess object=%08X input=%u output=%u = %08X",xapo,ni,no,rc);
+  if(rc)return rc;input=std::move(inputs);output=std::move(outputs);input_descriptors=std::move(in_process);output_descriptors=std::move(out_process);locked=true;return OK;
+ }
+ void unlock(){if(locked){effect_callback(xapo,9,{xapo});locked=false;}input.clear();output.clear();input_descriptors=GuestMemory();output_descriptors=GuestMemory();}
+ void process(uint32_t ni,const FAPOProcessBufferParameters* in,uint32_t no,FAPOProcessBufferParameters* out,int32_t enabled){
+  if(!locked||ni!=input.size()||no!=output.size()||(ni&&!in)||(no&&!out))rt::fatal("guest XAPO Process without matching locked buffers");
+  for(uint32_t i=0;i<ni;++i){const auto& port=input[i];if(in[i].ValidFrameCount>port.frames||!in[i].pBuffer||in[i].BufferFlags>FAPO_BUFFER_VALID)rt::fatal("invalid guest XAPO input buffer");
+   uint32_t bytes=in[i].ValidFrameCount*port.align;
+   if(in[i].BufferFlags==FAPO_BUFFER_SILENT)std::memset(rt::host_ptr(port.audio.address),0,bytes);
+   else std::memcpy(rt::host_ptr(port.audio.address),in[i].pBuffer,bytes);
+   uint32_t d=input_descriptors.address+i*12;wr32(d,port.audio.address);wr32(d+4,in[i].BufferFlags);wr32(d+8,in[i].ValidFrameCount);
+  }
+  for(uint32_t i=0;i<no;++i){const auto& port=output[i];if(out[i].ValidFrameCount>port.frames||!out[i].pBuffer)rt::fatal("invalid guest XAPO output buffer");
+   uint32_t address=port.audio.address;
+   for(uint32_t j=0;j<ni;++j)if(out[i].pBuffer==in[j].pBuffer){if(port.audio.size>input[j].audio.size)rt::fatal("incompatible guest XAPO aliased buffers");address=input[j].audio.address;break;}
+   uint32_t d=output_descriptors.address+i*12;wr32(d,address);wr32(d+4,out[i].BufferFlags);wr32(d+8,out[i].ValidFrameCount);
+  }
+  if(g_trace&&first_process.exchange(false))rt::log("audio guest XAPO first Process object=%08X enabled=%d input=%u output=%u",xapo,enabled,ni,no);
+  effect_callback(xapo,10,{xapo,ni,ni?input_descriptors.address:0,no,no?output_descriptors.address:0,uint32_t(enabled)});
+  for(uint32_t i=0;i<no;++i){uint32_t d=output_descriptors.address+i*12,at=rd32(d),flags=rd32(d+4),frames=rd32(d+8);
+   if(frames>output[i].frames||flags>FAPO_BUFFER_VALID||!span(at,uint64_t(frames)*output[i].align))rt::fatal("invalid guest XAPO Process result");
+   uint32_t bytes=frames*output[i].align;
+   if(flags==FAPO_BUFFER_SILENT)std::memset(out[i].pBuffer,0,bytes);else std::memcpy(out[i].pBuffer,rt::host_ptr(at),bytes);
+   out[i].BufferFlags=static_cast<FAPOBufferFlags>(flags);out[i].ValidFrameCount=frames;
+  }
+ }
+};
+FAPO* guest_effect(uint32_t guest,bool& parameters){
+ parameters=false;if(!span(guest,4))return nullptr;
+ uint32_t xapo=query_effect(guest,iid_xapo27);if(!xapo)return nullptr;
+ if(!span(xapo,4)||!span(rd32(xapo),13*4)){effect_invoke(xapo,2,{xapo});return nullptr;}
+ for(unsigned i=0;i<13;++i)if(!rt::lookup(rd32(rd32(xapo)+i*4))){effect_invoke(xapo,2,{xapo});return nullptr;}
+ uint32_t params=query_effect(guest,iid_xapo_parameters27);
+ if(params&&(!span(params,4)||!span(rd32(params),5*4)||!rt::lookup(rd32(rd32(params)+12))||!rt::lookup(rd32(rd32(params)+16)))){effect_invoke(params,2,{params});params=0;}
+ try{auto* adapter=new GuestEffect(xapo,params);parameters=params!=0;return &adapter->native;}
+ catch(...){if(params)effect_invoke(params,2,{params});effect_invoke(xapo,2,{xapo});throw;}
+}
 bool callback_object(uint32_t guest,unsigned slots){
  if(!span(guest,4))return false;uint32_t table=rd32(guest);
  if(!span(table,uint64_t(slots)*4))return false;
@@ -218,21 +381,21 @@ uint32_t create_voice(const std::shared_ptr<Object>& engine,Type type,const Args
  if(!span(a[1],4))return POINTER;wr32(a[1],0);
  auto value=std::make_shared<Object>(type);value->parent=engine;
  uint32_t rc=INVALID;std::vector<uint8_t> format;
- FAudioEffectChain chain{};std::vector<FAudioEffectDescriptor> effects;
+ FAudioEffectChain chain{};std::vector<FAudioEffectDescriptor> effects;std::vector<std::shared_ptr<FAPO>> adapters;std::vector<uint32_t> parameter_sizes;
  const uint32_t fx=a[type==Type::Master?6:7];
- if(!read_effects(fx,chain,effects))return fx&&!no_effects(fx)?NOTIMPL:INVALID;
+ if(!read_effects(fx,chain,effects,adapters,parameter_sizes))return fx&&!no_effects(fx)?NOTIMPL:INVALID;
  FAudioVoiceSends sends{};std::vector<FAudioSendDescriptor> descriptors;
  if(type==Type::Master){
-  rc=FAudio_CreateMasteringVoice(engine->xa,reinterpret_cast<FAudioMasteringVoice**>(&value->voice),a[2],a[3],a[4],a[5],fx?&chain:nullptr);
+  rc=FAudio_CreateMasteringVoice(engine->xa,reinterpret_cast<FAudioMasteringVoice**>(&value->voice),a[2],a[3],a[4],a[5],chain.EffectCount?&chain:nullptr);
  }else if(type==Type::Submix){
   if(!read_sends(a[6],sends,descriptors))return INVALID;
-  rc=FAudio_CreateSubmixVoice(engine->xa,reinterpret_cast<FAudioSubmixVoice**>(&value->voice),a[2],a[3],a[4],a[5],a[6]?&sends:nullptr,fx?&chain:nullptr);
+  rc=FAudio_CreateSubmixVoice(engine->xa,reinterpret_cast<FAudioSubmixVoice**>(&value->voice),a[2],a[3],a[4],a[5],a[6]?&sends:nullptr,chain.EffectCount?&chain:nullptr);
  }else{
   if(a[5]){if(!callback_object(a[5],7))return INVALID;value->callbacks=std::make_shared<VoiceCallbacks>(a[5]);}
   if(!read_waveformat(a[2],format)||!read_sends(a[6],sends,descriptors)||!std::isfinite(number(a[4])))return INVALID;
-  rc=FAudio_CreateSourceVoice(engine->xa,reinterpret_cast<FAudioSourceVoice**>(&value->voice),reinterpret_cast<const FAudioWaveFormatEx*>(format.data()),a[3],number(a[4]),value->callbacks?&value->callbacks->native:nullptr,a[6]?&sends:nullptr,fx?&chain:nullptr);
+  rc=FAudio_CreateSourceVoice(engine->xa,reinterpret_cast<FAudioSourceVoice**>(&value->voice),reinterpret_cast<const FAudioWaveFormatEx*>(format.data()),a[3],number(a[4]),value->callbacks?&value->callbacks->native:nullptr,a[6]?&sends:nullptr,chain.EffectCount?&chain:nullptr);
  }
- if(rc)return rc;value->effect_count=chain.EffectCount;
+ if(rc)return rc;value->effect_count=chain.EffectCount;value->effect_parameter_sizes=std::move(parameter_sizes);
  const uint32_t proxy=publish(value);
  if(!proxy){FAudioVoice_DestroyVoice(value->voice);return NOMEMORY;}
  wr32(a[1],proxy);return OK;
@@ -263,13 +426,15 @@ uint32_t voice_method(const std::shared_ptr<Object>& o,unsigned slot,const Args&
  switch(slot){
  case 0:{if(!span(a[1],12))return POINTER;FAudioVoiceDetails d{};FAudioVoice_GetVoiceDetails(voice,&d);wr32(a[1],d.CreationFlags);wr32(a[1]+4,d.InputChannels);wr32(a[1]+8,d.InputSampleRate);return OK;}
  case 1:{FAudioVoiceSends sends{};std::vector<FAudioSendDescriptor> data;if(!read_sends(a[1],sends,data))return INVALID;return FAudioVoice_SetOutputVoices(voice,a[1]?&sends:nullptr);}
- case 2:{FAudioEffectChain chain{};std::vector<FAudioEffectDescriptor> effects;
-  if(!read_effects(a[1],chain,effects))return NOTIMPL;
-  uint32_t rc=FAudioVoice_SetEffectChain(voice,a[1]?&chain:nullptr);if(!rc)o->effect_count=chain.EffectCount;return rc;}
+ case 2:{FAudioEffectChain chain{};std::vector<FAudioEffectDescriptor> effects;std::vector<std::shared_ptr<FAPO>> adapters;std::vector<uint32_t> parameter_sizes;
+  if(!read_effects(a[1],chain,effects,adapters,parameter_sizes))return NOTIMPL;
+  uint32_t rc=FAudioVoice_SetEffectChain(voice,chain.EffectCount?&chain:nullptr);if(!rc){o->effect_count=chain.EffectCount;o->effect_parameter_sizes=std::move(parameter_sizes);}return rc;}
  case 3:case 4:if(a[1]>=o->effect_count)return INVALID;
   return slot==3?FAudioVoice_EnableEffect(voice,a[1],a[2]):FAudioVoice_DisableEffect(voice,a[1],a[2]);
  case 5:{if(a[1]>=o->effect_count)return INVALID;if(!span(a[2],4))return POINTER;int32_t enabled=0;FAudioVoice_GetEffectState(voice,a[1],&enabled);wr32(a[2],enabled!=0);return OK;}
- case 6:case 7:{if(a[1]>=o->effect_count||a[3]!=sizeof(FAudioFXReverbParameters))return INVALID;
+ case 6:case 7:{if(a[1]>=o->effect_count)return INVALID;
+  uint32_t limit=o->effect_parameter_sizes[a[1]];
+  if(!limit)return NOTIMPL;if(a[3]>limit||(limit==sizeof(FAudioFXReverbParameters)&&a[3]!=limit))return INVALID;
   if(!span(a[2],a[3]))return POINTER;
   if(slot==6)return FAudioVoice_SetEffectParameters(voice,a[1],rt::host_ptr(a[2]),a[3],a[4]);
   return FAudioVoice_GetEffectParameters(voice,a[1],rt::host_ptr(a[2]),a[3]);}
