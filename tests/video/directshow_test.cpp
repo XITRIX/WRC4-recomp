@@ -57,7 +57,8 @@ namespace {
 uint32_t call(X86*c,uint32_t object,unsigned slot,std::initializer_list<uint32_t> args){const uint32_t old=c->esp;for(auto i=std::rbegin(args);i!=std::rend(args);++i)push32(c,*i);push32(c,object);push32(c,0xdeadbeef);lookup(rd32(rd32(object)+4*slot))(c);assert(c->esp==old);return c->eax;}
 uint32_t wide(const std::string&s){uint32_t p=rt::heap_alloc(uint32_t(s.size()*2+2),true);for(unsigned i=0;i<s.size();i++)wr16(p+2*i,uint16_t(s[i]));return p;}
 void guid(uint32_t p,uint32_t a,uint16_t b,uint16_t c,const std::array<uint8_t,8>&tail){wr32(p,a);wr16(p+4,b);wr16(p+6,c);std::memcpy(rt::host_ptr(p+8),tail.data(),8);}
-uint32_t filter=0,pin=0,enumerator=0,mem_input=0,peer=0;
+uint32_t filter=0,pin=0,enumerator=0,mem_input=0,peer=0,preferred_allocator=0,inner_allocator=0,issued_sample=0;
+std::atomic<unsigned> allocator_buffers{0},allocator_commits{0};bool allocator_ready=false;
 std::atomic<bool> running{false};std::mutex frames_mutex;std::condition_variable frames_ready;
 struct Frame {uint64_t hash;double pts;bool discontinuity;};std::vector<Frame> frames;
 unsigned width=0,height=0,stride=0;std::vector<uint8_t> first_pixels;unsigned cursor=0;
@@ -71,8 +72,19 @@ uint32_t accept(X86*,const shim::Args&a){return rd16(rd32(a[1]+68)+62)==32?0:1;}
 uint32_t connect(X86*,const shim::Args&a){peer=a[1];uint32_t info=rd32(a[2]+68);assert(rd32(a[2]+64)==88&&rd32(info+48)==40);width=rd32(info+52);height=rd32(info+56);stride=width*4;assert(width&&height&&rd16(info+62)==32);return 0;}
 uint32_t pause_filter(X86*,const shim::Args&){running=false;return 0;}
 uint32_t run_filter(X86*,const shim::Args&){running=true;return 0;}
-uint32_t allocator_notify(X86*c,const shim::Args&a){uint32_t p=rt::heap_alloc(16,true);assert(call(c,a[1],4,{p})==0);assert(rd32(p+4)==stride*height);rt::heap_free(p);return 0;}
-uint32_t receive(X86*c,const shim::Args&a){assert(running);uint32_t scratch=rt::heap_alloc(32,true);assert(call(c,a[1],3,{scratch})==0);uint32_t buffer=rd32(scratch);assert(call(c,a[1],11,{})==stride*height);assert(call(c,a[1],5,{scratch+8,scratch+16})==0);double pts=double(int64_t(rd64(scratch+8)))/10000000.0;bool discontinuity=call(c,a[1],15,{})==0;uint64_t hash=1469598103934665603ull;for(unsigned i=0;i<stride*height;i++)hash=(hash^rd8(buffer+i))*1099511628211ull;
+uint32_t allocator_get(X86*,const shim::Args&a){assert(preferred_allocator);wr32(a[1],preferred_allocator);return 0;}
+uint32_t allocator_requirements(X86*,const shim::Args&){return 0x80004001;}
+uint32_t allocator_notify(X86*c,const shim::Args&a){assert(a[1]==preferred_allocator);uint32_t p=rt::heap_alloc(16,true);assert(call(c,a[1],4,{p})==0);assert(rd32(p+4)==stride*height&&rd32(p+8)==16);rt::heap_free(p);return 0;}
+uint32_t allocator_set(X86*c,const shim::Args&a){assert(rd32(a[1])==1); // Do not impose an arbitrary three-buffer minimum.
+ uint32_t copy=rt::heap_alloc(16);std::memcpy(rt::host_ptr(copy),rt::host_ptr(a[1]),16);wr32(copy,2);wr32(copy+8,16);
+ uint32_t result=call(c,inner_allocator,3,{copy,a[2]});rt::heap_free(copy);return result;}
+uint32_t allocator_properties(X86*c,const shim::Args&a){return call(c,inner_allocator,4,{a[1]});}
+uint32_t allocator_commit(X86*c,const shim::Args&){allocator_ready=true;++allocator_commits;return call(c,inner_allocator,5,{});}
+uint32_t allocator_decommit(X86*c,const shim::Args&){allocator_ready=false;return call(c,inner_allocator,6,{});}
+uint32_t allocator_buffer(X86*c,const shim::Args&a){assert(allocator_ready);uint32_t hr=call(c,inner_allocator,7,{a[1],0,0,a[4]});issued_sample=rd32(a[1]);++allocator_buffers;
+ // Pooled allocators need not initialize these for the producer.
+ assert(call(c,issued_sample,8,{0})==0&&call(c,issued_sample,10,{1})==0&&call(c,issued_sample,12,{0})==0);return hr;}
+uint32_t receive(X86*c,const shim::Args&a){assert(running&&allocator_ready&&a[1]==issued_sample);uint32_t scratch=rt::heap_alloc(32,true);assert(call(c,a[1],3,{scratch})==0);uint32_t buffer=rd32(scratch);assert(call(c,a[1],11,{})==stride*height);assert(call(c,a[1],5,{scratch+8,scratch+16})==0);assert(int64_t(rd64(scratch+16))>int64_t(rd64(scratch+8)));double pts=double(int64_t(rd64(scratch+8)))/10000000.0;bool discontinuity=call(c,a[1],15,{})==0;assert(call(c,a[1],7,{})==0&&call(c,a[1],9,{})==1);uint64_t hash=1469598103934665603ull;for(unsigned i=0;i<stride*height;i++)hash=(hash^rd8(buffer+i))*1099511628211ull;
     {std::lock_guard lock(frames_mutex);if(frames.empty())first_pixels.assign(rt::host_ptr(buffer),rt::host_ptr(buffer)+stride*height);frames.push_back({hash,pts,discontinuity});frames_ready.notify_all();}rt::heap_free(scratch);return 0;}
 template<unsigned N,uint32_t(*F)(X86*,const shim::Args&)>void function(X86*c){const uint32_t value=F(c,shim::Args{c});c->eax=value;c->esp+=4+4*N;}
 uint32_t object(unsigned slots){uint32_t o=rt::heap_alloc(4,true),table=rt::heap_alloc(slots*4,true);wr32(o,table);return o;}
@@ -82,7 +94,9 @@ void sink(){
  for(uint32_t o:{filter,pin,enumerator,mem_input}){slot(o,0,function<3,query>);slot(o,1,function<1,ref>);slot(o,2,function<1,ref>);}
  slot(filter,4,function<1,pause_filter>);slot(filter,5,function<1,pause_filter>);slot(filter,6,function<3,run_filter>);slot(filter,8,function<2,success>);slot(filter,10,function<2,filter_enum>);slot(filter,13,function<3,success>);
  slot(enumerator,3,function<4,next>);slot(pin,4,function<3,connect>);slot(pin,5,function<1,success>);slot(pin,9,function<2,direction>);slot(pin,11,function<2,accept>);slot(pin,14,function<1,success>);slot(pin,17,function<7,success>);
- slot(mem_input,4,function<3,allocator_notify>);slot(mem_input,6,function<2,receive>);
+ slot(mem_input,3,function<2,allocator_get>);slot(mem_input,4,function<3,allocator_notify>);slot(mem_input,5,function<2,allocator_requirements>);slot(mem_input,6,function<2,receive>);
+ preferred_allocator=object(9);slot(preferred_allocator,0,function<3,query>);slot(preferred_allocator,1,function<1,ref>);slot(preferred_allocator,2,function<1,ref>);
+ slot(preferred_allocator,3,function<3,allocator_set>);slot(preferred_allocator,4,function<2,allocator_properties>);slot(preferred_allocator,5,function<1,allocator_commit>);slot(preferred_allocator,6,function<1,allocator_decommit>);slot(preferred_allocator,7,function<5,allocator_buffer>);
 }
 void write_bitmap(const std::string&path){std::vector<uint8_t> header(54);header[0]='B';header[1]='M';auto u32=[&](unsigned p,uint32_t v){std::memcpy(header.data()+p,&v,4);};auto u16=[&](unsigned p,uint16_t v){std::memcpy(header.data()+p,&v,2);};u32(2,uint32_t(54+first_pixels.size()));u32(10,54);u32(14,40);u32(18,width);u32(22,height);u16(26,1);u16(28,32);u32(34,uint32_t(first_pixels.size()));std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<char*>(header.data()),header.size());out.write(reinterpret_cast<char*>(first_pixels.data()),first_pixels.size());assert(out);}
 }
@@ -90,6 +104,7 @@ int main(int argc,char**argv){assert(argc==3);std::vector<uint8_t> memory(64u<<2
  uint32_t clsid=rt::heap_alloc(16,true),iid=rt::heap_alloc(16,true),out=rt::heap_alloc(32,true),scratch=rt::heap_alloc(32,true);
  constexpr std::array<uint8_t,8>tail{0xb0,0x3a,0,0x20,0xaf,0x0b,0xa7,0x70};guid(clsid,0xe436ebb3,0x524f,0x11ce,{0x9f,0x53,0,0x20,0xaf,0x0b,0xa7,0x70});guid(iid,0x56a868a9,0x0ad4,0x11ce,tail);
  wr32(c.esp+4,clsid);wr32(c.esp+8,0);wr32(c.esp+12,1);wr32(c.esp+16,iid);wr32(c.esp+20,out);uint32_t hr=0;assert(shim::directshow::create_instance(&c,shim::Args{&c},hr)&&hr==0);uint32_t graph=rd32(out);
+ guid(clsid,0x1e651cc0,0xb199,0x11d0,{0x82,0x12,0,0xc0,0x4f,0xc3,0x2c,0x45});guid(iid,0x56a8689c,0x0ad4,0x11ce,tail);assert(shim::directshow::create_instance(&c,shim::Args{&c},hr)&&hr==0);inner_allocator=rd32(out);
  assert(call(&c,graph,3,{filter,wide("TextureRenderer")})==0);assert(call(&c,graph,13,{wide(argv[1]),0})==0);assert(width==1280&&height==720&&peer);
  guid(iid,0x56a868b1,0x0ad4,0x11ce,tail);assert(call(&c,graph,0,{iid,out})==0);uint32_t control=rd32(out);
  guid(iid,0x36b73880,0xc2c8,0x11cf,{0x8b,0x46,0,0x80,0x5f,0x6c,0xef,0x60});assert(call(&c,graph,0,{iid,out})==0);uint32_t seeking=rd32(out);
@@ -102,6 +117,6 @@ int main(int argc,char**argv){assert(argc==3);std::vector<uint8_t> memory(64u<<2
  assert(call(&c,control,8,{})==0);assert(call(&c,control,10,{0,scratch})==0&&rd32(scratch)==1);assert(call(&c,control,7,{})==0);
  wr64(scratch,uint64_t(duration-400000));assert(call(&c,seeking,14,{scratch,1,0,0})==0);
  bool complete=false;for(unsigned i=0;i<400&&!complete;i++){uint32_t result=call(&c,events,8,{scratch,scratch+4,scratch+8,0});if(result==0&&rd32(scratch)==1)complete=true;else std::this_thread::sleep_for(std::chrono::milliseconds(10));}assert(complete);
- call(&c,events,2,{});call(&c,seeking,2,{});call(&c,control,2,{});assert(call(&c,graph,2,{})==0);for(auto&t:threads)t.join();write_bitmap(argv[2]);
- std::printf("DirectShow real-media bridge passed: %zu RGB samples, %llu decoded PCM bytes, seek/rewind/discontinuity, pause/resume, EOS and teardown; frame %s\n",frames.size(),static_cast<unsigned long long>(pcm_bytes.load()),argv[2]);
+ call(&c,events,2,{});call(&c,seeking,2,{});call(&c,control,2,{});assert(call(&c,graph,2,{})==0);for(auto&t:threads)t.join();assert(allocator_commits==1&&allocator_buffers==frames.size()&&!allocator_ready);call(&c,inner_allocator,2,{});write_bitmap(argv[2]);
+ std::printf("DirectShow real-media bridge passed: %zu renderer-allocated RGB samples, %llu decoded PCM bytes, explicit timestamps/flags, seek/rewind/discontinuity, pause/resume, EOS and teardown; frame %s\n",frames.size(),static_cast<unsigned long long>(pcm_bytes.load()),argv[2]);
 }

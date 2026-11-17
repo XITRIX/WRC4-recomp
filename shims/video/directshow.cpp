@@ -52,15 +52,17 @@ struct Graph;
 struct Object {
     Kind kind;uint32_t address=0;std::atomic<uint32_t> refs{1};std::shared_ptr<Graph> graph;
     uint32_t buffer=0,capacity=0,length=0;int64_t start=0,end=0;bool discontinuity=false,preroll=false,sync=true;
-    unsigned cursor=0;std::array<uint32_t,4> properties{3,4096,1,0};
+    unsigned cursor=0;bool diagnostic=false;std::atomic<uint32_t> pointer_queries{0},length_queries{0},time_queries{0};
+    std::array<uint32_t,4> properties{3,4096,1,0};
 };
 struct Graph {
     std::mutex mutex;std::condition_variable wake;std::atomic<uint32_t> refs{1};bool disposing=false,resources_disposed=false,playing=false,stop_worker=false,worker_active=false,eof=false,audio_enabled=true;
-    uint32_t token=0,input_filter=0,input_pin=0,mem_input=0,event_handle=0,notify_flags=0;
+    uint32_t token=0,input_filter=0,input_pin=0,mem_input=0,delivery_allocator=0,event_handle=0,notify_flags=0;
     uint32_t graph=0,control=0,event=0,seeking=0,audio=0,event_sink=0,source_filter=0,source_pin=0,allocator=0,audio_filter=0;
     uint32_t media_type=0,format=0,stride=0,pixel_bytes=4,sample_size=0;int width=0,height=0;
     int32_t volume=0,balance=0,state=0;double duration=0,anchor=0,rate=1,seek_target=0;uint64_t seek_generation=0;
     Clock::time_point clock=Clock::now();SDL_AudioStream* stream=nullptr;std::unique_ptr<wrc4::media::Decoder> decoder;
+    std::string filename;uint64_t video_frames=0;bool nonblack_reported=false;
     std::vector<uint32_t> addresses;std::vector<std::array<int32_t,3>> events;
     double position()const {return std::clamp(anchor+(playing?std::chrono::duration<double>(Clock::now()-clock).count()*rate:0.0),0.0,duration>0?duration:1e30);}
 };
@@ -105,6 +107,7 @@ void dispose_resources(X86*c,const std::shared_ptr<Graph>&g){
     {std::lock_guard lock(g->mutex);if(g->resources_disposed)return;g->resources_disposed=true;}
     if(g->input_pin){guest_call(c,g->input_pin,5,{g->input_pin});guest_call(c,g->input_pin,2,{g->input_pin});g->input_pin=0;}
     if(g->mem_input){guest_call(c,g->mem_input,2,{g->mem_input});g->mem_input=0;}
+    if(g->delivery_allocator){guest_call(c,g->delivery_allocator,6,{g->delivery_allocator});guest_call(c,g->delivery_allocator,2,{g->delivery_allocator});g->delivery_allocator=0;}
     if(g->input_filter){guest_call(c,g->input_filter,13,{g->input_filter,0,0});guest_call(c,g->input_filter,2,{g->input_filter});g->input_filter=0;}
     if(g->stream){SDL_DestroyAudioStream(g->stream);g->stream=nullptr;}
     if(g->event_handle){uint32_t close=resolve_export("kernel32.dll","CloseHandle",0);if(close)rt::invoke(c,close,{g->event_handle},true);}
@@ -159,7 +162,23 @@ uint32_t connect_renderer(X86*c,const std::shared_ptr<Graph>&g){
     result=guest_call(c,pin,0,{pin,iid,scratch});rt::heap_free(iid);
     if(int32_t(result)<0||!rd32(scratch)){rt::heap_free(scratch);return NO_INTERFACE;}
     g->mem_input=rd32(scratch);rt::heap_free(scratch);
-    result=guest_call(c,g->mem_input,4,{g->mem_input,g->allocator,0});if(int32_t(result)<0)return result;
+    // A renderer may supply an allocator with custom sample/texture lifetime
+    // semantics. Negotiate it through the public interfaces instead of replacing
+    // it with independent native samples merely because Receive accepts them.
+    const uint32_t properties=rt::heap_alloc(52,true);wr32(properties,1);wr32(properties+4,g->sample_size);wr32(properties+8,1);
+    uint32_t requirements=guest_call(c,g->mem_input,5,{g->mem_input,properties+16});
+    if(int32_t(requirements)>=0){
+        for(unsigned i=0;i<4;++i)wr32(properties+i*4,std::max(rd32(properties+i*4),rd32(properties+16+i*4)));
+    }
+    result=guest_call(c,g->mem_input,3,{g->mem_input,properties+48});
+    if(int32_t(result)>=0&&rd32(properties+48))g->delivery_allocator=rd32(properties+48);
+    else {g->delivery_allocator=g->allocator;guest_call(c,g->delivery_allocator,1,{g->delivery_allocator});}
+    result=guest_call(c,g->delivery_allocator,3,{g->delivery_allocator,properties,properties+32});
+    if(int32_t(result)>=0&&(int32_t(rd32(properties+36))<int32_t(g->sample_size)||!rd32(properties+32)))result=FAIL;
+    rt::heap_free(properties);if(int32_t(result)<0)return result;
+    result=guest_call(c,g->mem_input,4,{g->mem_input,g->delivery_allocator,0});if(int32_t(result)<0)return result;
+    result=guest_call(c,g->delivery_allocator,5,{g->delivery_allocator});if(int32_t(result)<0)return result;
+    rt::log("DirectShow connected graph=%08X filter=%08X pin=%08X meminput=%08X Receive=%08X RGB%u %dx%d stride=%u allocator=%08X guestAllocator=%u Commit=%08X",g->graph,g->input_filter,g->input_pin,g->mem_input,rd32(rd32(g->mem_input)+24),g->pixel_bytes*8,g->width,g->height,g->stride,g->delivery_allocator,g->delivery_allocator!=g->allocator,result);
     guest_call(c,g->input_filter,8,{g->input_filter,0}); // Native worker owns pacing; no Windows reference-clock thread.
     guest_call(c,g->input_filter,5,{g->input_filter});
     const int64_t stop=int64_t(g->duration*TICKS);const double rate=1;uint64_t rate_bits;std::memcpy(&rate_bits,&rate,8);
@@ -171,14 +190,32 @@ void event(const std::shared_ptr<Graph>&g,int32_t code,int32_t p1=0,int32_t p2=0
 void video_frame(X86*c,const std::shared_ptr<Graph>&g,const wrc4::media::Frame&frame,bool discontinuity){
     if(!g->mem_input)return;
     if(frame.width!=g->width||frame.height!=g->height||frame.pixels.size()<size_t(g->width)*g->height*4){rt::log("DirectShow decoder changed frame dimensions unexpectedly");return;}
-    const uint32_t address=new_sample(g,g->sample_size);auto sample=object(address);sample->start=int64_t(frame.pts*TICKS);sample->end=sample->start+int64_t(std::max(frame.duration,1.0/120)*TICKS);sample->discontinuity=discontinuity;
+    const int64_t start=int64_t(frame.pts*TICKS),end=start+int64_t(std::max(frame.duration,1.0/120)*TICKS);
+    const uint32_t scratch=rt::heap_alloc(24,true);wr64(scratch+8,uint64_t(start));wr64(scratch+16,uint64_t(end));
+    uint32_t hr=guest_call(c,g->delivery_allocator,7,{g->delivery_allocator,scratch,scratch+8,scratch+16,0});
+    const uint32_t address=rd32(scratch);uint32_t buffer=0;
+    if(int32_t(hr)>=0&&address){hr=guest_call(c,address,3,{address,scratch+4});buffer=rd32(scratch+4);
+        if(int32_t(hr)>=0&&(!buffer||int32_t(guest_call(c,address,4,{address}))<int32_t(g->sample_size)))hr=FAIL;
+        if(int32_t(hr)>=0)hr=guest_call(c,address,12,{address,g->sample_size});
+        if(int32_t(hr)>=0)hr=guest_call(c,address,6,{address,scratch+8,scratch+16});
+        if(int32_t(hr)>=0)hr=guest_call(c,address,8,{address,1});
+        if(int32_t(hr)>=0)hr=guest_call(c,address,10,{address,0});
+        if(int32_t(hr)>=0)hr=guest_call(c,address,16,{address,uint32_t(discontinuity)});
+    }else if(int32_t(hr)>=0)hr=FAIL;
+    rt::heap_free(scratch);
+    if(int32_t(hr)<0){rt::log("DirectShow sample allocation/setup failed graph=%08X allocator=%08X hr=%08X",g->graph,g->delivery_allocator,hr);if(address)guest_call(c,address,2,{address});event(g,3,int32_t(hr));return;}
+    auto sample=object(address);
     for(int y=0;y<g->height;y++){
-        const uint8_t* source=frame.pixels.data()+size_t(y)*g->width*4;uint8_t* destination=rt::host_ptr(sample->buffer)+size_t(g->height-1-y)*g->stride;
+        const uint8_t* source=frame.pixels.data()+size_t(y)*g->width*4;uint8_t* destination=rt::host_ptr(buffer)+size_t(g->height-1-y)*g->stride;
         if(g->pixel_bytes==4)std::memcpy(destination,source,size_t(g->width)*4);
         else for(int x=0;x<g->width;x++)std::memcpy(destination+x*3,source+x*4,3);
     }
-    const uint32_t hr=guest_call(c,g->mem_input,6,{g->mem_input,address});if(int32_t(hr)<0)rt::log("DirectShow renderer Receive failed %08X",hr);
-    release(c,sample);
+    const uint64_t index=++g->video_frames;uint64_t nonzero=0;uint8_t maximum=0;
+    if(index==1||index%120==0||!g->nonblack_reported){for(size_t i=0;i<frame.pixels.size();i+=4)for(unsigned ch=0;ch<3;++ch){nonzero+=frame.pixels[i+ch]!=0;maximum=std::max(maximum,frame.pixels[i+ch]);}}
+    const bool diagnostic=index==1||index%120==0||(!g->nonblack_reported&&nonzero);if(nonzero)g->nonblack_reported=true;if(sample)sample->diagnostic=diagnostic;
+    hr=guest_call(c,g->mem_input,6,{g->mem_input,address});
+    if(diagnostic||int32_t(hr)<0)rt::log("DirectShow frame graph=%08X file=%s frame=%llu pts=%.3f sample=%08X buffer=%08X bytes=%u BGRnonzero=%llu max=%u Receive=%08X nativeSample=%u GetPointer=%u GetLength=%u GetTime=%u",g->graph,g->filename.c_str(),static_cast<unsigned long long>(index),frame.pts,address,buffer,g->sample_size,static_cast<unsigned long long>(nonzero),maximum,hr,bool(sample),sample?sample->pointer_queries.load()-1:0,sample?sample->length_queries.load():0,sample?sample->time_queries.load():0);
+    guest_call(c,address,2,{address});
 }
 void worker_loop(X86*c,const std::shared_ptr<Graph>&g){
     uint64_t seen_seek=0;bool discontinuity=true;std::string error;
@@ -224,7 +261,7 @@ void worker_loop(X86*c,const std::shared_ptr<Graph>&g){
 void worker_entry(X86*c){auto o=object(rd32(c->esp+4));if(o)worker_loop(c,o->graph);c->eax=0;c->esp+=8;}
 uint32_t play(X86*c,const std::shared_ptr<Graph>&g){
     if(!g->decoder)return FAIL;
-    if(g->input_filter){const uint32_t hr=guest_call(c,g->input_filter,6,{g->input_filter,0,0});if(int32_t(hr)<0)return hr;}
+    if(g->input_filter){const uint32_t hr=guest_call(c,g->input_filter,6,{g->input_filter,0,0});rt::log("DirectShow Run graph=%08X filter=%08X = %08X",g->graph,g->input_filter,hr);if(int32_t(hr)<0)return hr;}
     bool launch=false;
     {std::lock_guard lock(g->mutex);if(g->eof){g->seek_target=0;++g->seek_generation;g->anchor=0;g->eof=false;}g->clock=Clock::now();g->playing=true;g->state=2;if(!g->worker_active){g->worker_active=true;g->stop_worker=false;launch=true;}if(g->stream)SDL_ResumeAudioStreamDevice(g->stream);g->wake.notify_all();}
     if(launch){static uint32_t thunk=rt::alloc_thunk(worker_entry);if(!rt::start_thread(thunk,g->token,2u<<20,false,{})){std::lock_guard lock(g->mutex);g->worker_active=false;g->playing=false;return FAIL;}}
@@ -234,7 +271,7 @@ uint32_t render_file(X86*c,const std::shared_ptr<Graph>&g,uint32_t path){
     if(!path)return POINTER;std::string filename=from_utf16(path),error;
     auto decoder=std::make_unique<wrc4::media::Decoder>();if(!decoder->open(vfs::host_path(filename),error)){rt::log("DirectShow open %s: %s",filename.c_str(),error.c_str());return FAIL;}
     if(g->worker_active)return FAIL;
-    g->width=decoder->width();g->height=decoder->height();g->duration=decoder->duration();g->decoder=std::move(decoder);g->anchor=0;g->seek_target=0;g->seek_generation=0;g->eof=false;
+    g->width=decoder->width();g->height=decoder->height();g->duration=decoder->duration();g->decoder=std::move(decoder);g->anchor=0;g->seek_target=0;g->seek_generation=0;g->eof=false;g->filename=filename;g->video_frames=0;g->nonblack_reported=false;
     if(g->width<=0||g->height<=0||g->width>16384||g->height>16384)return FAIL;
     const uint32_t result=connect_renderer(c,g);if(int32_t(result)<0)return result;
     rt::log("DirectShow decoded media: %s, %dx%d, %.3fs, guest renderer %08X",filename.c_str(),g->width,g->height,g->duration,g->input_filter);return OK;
@@ -255,15 +292,16 @@ uint32_t enum_next(X86*c,const std::shared_ptr<Object>&o,const Args&a){
 }
 uint32_t sample_method(const std::shared_ptr<Object>&o,unsigned slot,const Args&a){
     switch(slot){
-    case 3:if(!a[1])return POINTER;wr32(a[1],o->buffer);return OK;
+    case 3:if(!a[1])return POINTER;wr32(a[1],o->buffer);++o->pointer_queries;
+        if(o->diagnostic&&o->pointer_queries==1)rt::log("DirectShow sample GetPointer graph=%08X sample=%08X buffer=%08X caller=%08X",o->graph->graph,o->address,o->buffer,rd32(a.c->esp));return OK;
     case 4:return o->capacity;
-    case 5:case 17:if(a[1])wr64(a[1],uint64_t(o->start));if(a[2])wr64(a[2],uint64_t(o->end));return OK;
+    case 5:case 17:if(a[1])wr64(a[1],uint64_t(o->start));if(a[2])wr64(a[2],uint64_t(o->end));++o->time_queries;return OK;
     case 6:case 18:if(a[1])o->start=int64_t(rd64(a[1]));if(a[2])o->end=int64_t(rd64(a[2]));return OK;
     case 7:return o->sync?OK:FALSE_RESULT;
     case 8:o->sync=a[1]!=0;return OK;
     case 9:return o->preroll?OK:FALSE_RESULT;
     case 10:o->preroll=a[1]!=0;return OK;
-    case 11:return o->length;
+    case 11:++o->length_queries;return o->length;
     case 12:if(a[1]>o->capacity)return INVALID;o->length=a[1];return OK;
     case 13:if(!a[1])return POINTER;wr32(a[1],0);return FALSE_RESULT;
     case 14:return a[1]?NOT_IMPL:OK;

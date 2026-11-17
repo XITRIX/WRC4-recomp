@@ -9,7 +9,13 @@ Dirt2 dependency prefix. That prefix is only read.
 
 The guest-style sink negotiates RGB32 through public DirectShow COM methods,
 receives decoded IMediaSample frames and checks byte-identical frame output
-after a rewind. The test also checks decoded stereo float PCM, timestamps,
+after a rewind. Its preferred allocator must be negotiated through GetAllocator,
+SetProperties and Commit; every received sample must come from that allocator's
+GetBuffer. The allocator deliberately leaves timestamps unset, verifying that
+the bridge explicitly sets sample times, lengths, sync/preroll and discontinuity
+flags. This catches replacing a renderer's custom allocator with unrelated
+samples, which can return successful Receive while its texture handoff stays
+empty. The test also checks decoded stereo float PCM, timestamps,
 pause/resume, seeking, EOF completion and teardown. SDL device output is
 replaced by a PCM tap. It verifies data delivery, not physical speakers or the
 game's actual texture renderer. Decoded frame previews stay beneath ignored
