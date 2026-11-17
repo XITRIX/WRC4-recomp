@@ -2,6 +2,21 @@
   "schema_version": 1,
   "functions": [
     {
+      "start": "0x00B541A0",
+      "end": "0x00B5435C",
+      "reason": "Menu condition evaluator with a repeated item loop, unsigned CMP EAX,5/JA and six-entry table at 0x00B54344. Native execution after the title Start input observed shared default/case 0x00B542FC. Keep its BL/CL state and loop in one native frame."
+    },
+    {
+      "start": "0x004D75A0",
+      "end": "0x004D788C",
+      "reason": "Startup UI animation update: unsigned CMP EAX,3/JA before four-entry table at 0x004D787C. Native execution after the autosave prompt observed missing case 0x004D7722. Preserve XMM state and shared update/stack epilogue locally."
+    },
+    {
+      "start": "0x00A4B230",
+      "end": "0x00A4B2DC",
+      "reason": "Main-thread resource work-list loop: unsigned CMP EAX,3/JA and four-entry table at 0x00A4B2CC. Native execution after Proceed observed missing case 0x00A4B265 through a cached fragment at 0x00A4B2AD. Keep repeated items in one native stack frame."
+    },
+    {
       "start": "0x004036A0",
       "end": "0x00403704",
       "reason": "Loading worker observed missing default target 0x004036DA from the seven-entry table at 0x004036E8. The original CMP EDX,6/JA at 0x004036B9 bounds this switch; keep cases and shared return in the same native function."
@@ -10,6 +25,31 @@
       "start": "0x008D35F0",
       "end": "0x008D4AEC",
       "reason": "Original inflate state machine: 29-entry table at 0x008D4A78, initial unsigned CMP EAX,28/JA and loopback CMP EAX,28/JBE. Existing gap-scanned entries split the real function into recursive fragments."
+    },
+    {
+      "start": "0x00C010C0",
+      "end": "0x00C01136",
+      "reason": "Asset-tag dispatcher with unsigned bound 65, a 66-byte index map at 0x00C010F4, and a two-entry pointer table at 0x00C010EC. Native execution observed the shared false-return case 0x00C010E5."
+    },
+    {
+      "start": "0x00C21ED0",
+      "end": "0x00C21F6E",
+      "reason": "Asset-tag dispatcher with unsigned bound 81, an 82-byte index map at 0x00C21F1C, and a three-entry pointer table at 0x00C21F10. Native execution observed the shared false-return case 0x00C21F07."
+    },
+    {
+      "start": "0x00C29C10",
+      "end": "0x00C29CA4",
+      "reason": "Asset-tag dispatcher with unsigned bound 27, a 28-byte index map at 0x00C29C88, and a six-entry pointer table at 0x00C29C70. Native execution observed the shared false-return case 0x00C29C69."
+    },
+    {
+      "start": "0x00C116C0",
+      "end": "0x00C11848",
+      "reason": "Related asset dispatcher with unsigned bound 67, byte map 0x00C11804..0x00C11848 and four-entry table 0x00C117F4. Preserve its aligned-stack prologue, shared cookie check and RET8 in the same function."
+    },
+    {
+      "start": "0x00C242A0",
+      "end": "0x00C247DF",
+      "reason": "Related asset map-search loop with unsigned bound 22, byte map 0x00C247C8..0x00C247DF and six-entry table 0x00C247B0. Keep switch destinations and loop continuations inside the verified SEH function."
     }
   ]
 }

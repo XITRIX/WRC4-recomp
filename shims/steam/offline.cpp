@@ -183,7 +183,11 @@ void pump_callbacks(X86* cpu){
         std::vector<uint32_t> callbacks;{std::lock_guard lock(g_mu);for(auto [object,id]:g_callbacks)if(id==event.id)callbacks.push_back(object);}
         for(uint32_t object:callbacks){
             {std::lock_guard lock(g_mu);auto it=g_callbacks.find(object);if(it==g_callbacks.end()||it->second!=event.id)continue;}
-            const uint32_t table=rd32(object),size_fn=rd32(table+8),run_fn=rd32(table);cpu->ecx=object;
+            // MSVC orders the overloaded CCallbackBase virtuals as
+            // Run(void*, bool, SteamAPICall_t), Run(void*), then GetCallbackSizeBytes.
+            // Broadcast callbacks have no asynchronous-call handle and use slot 1;
+            // slot 0 consumes four stack words, including the 64-bit handle.
+            const uint32_t table=rd32(object),size_fn=rd32(table+8),run_fn=rd32(table+4);cpu->ecx=object;
             const uint32_t size=rt::invoke(cpu,size_fn,{},true),payload=callback_payload(event,size);
             if(!payload){rt::log("offline Steam callback %u: unsupported guest payload size %u",event.id,size);continue;}
             cpu->ecx=object;rt::invoke(cpu,run_fn,{payload},true);rt::heap_free(payload);

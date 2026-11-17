@@ -44,6 +44,12 @@ uint32_t floatbits(float v){uint32_t b;std::memcpy(&b,&v,4);return b;}
 struct Delivery{uint32_t id;std::vector<uint8_t> data;};
 std::vector<Delivery> deliveries;
 uint32_t callbacks[3]{};bool reenter=false,unregister_next=false;
+void callback_call_result(X86* c){
+    // The call-result overload is a distinct thiscall ABI: payload, bool,
+    // and uint64 call handle. Broadcast delivery must never select this slot.
+    assert(!"broadcast callback selected the call-result overload");
+    c->esp+=20;
+}
 void callback_size(X86* c){const uint32_t id=rd32(c->ecx+8);c->eax=id==1101?24:id==1102?16:152;c->esp+=4;}
 void callback_run(X86* c){
     const uint32_t id=rd32(c->ecx+8),p=rd32(c->esp+4),size=id==1101?24:id==1102?16:152;
@@ -56,7 +62,7 @@ void callback_run(X86* c){
     if(unregister_next&&id==1102){unregister_next=false;ccall("SteamAPI_UnregisterCallback",{callbacks[2]});}
     c->esp+=8;
 }
-uint32_t new_callback(uint32_t id){uint32_t table=rt::heap_alloc(12,true),object=rt::heap_alloc(12,true);wr32(table,rt::alloc_thunk(callback_run));wr32(table+4,0);wr32(table+8,rt::alloc_thunk(callback_size));wr32(object,table);wr32(object+8,id);return object;}
+uint32_t new_callback(uint32_t id){uint32_t table=rt::heap_alloc(12,true),object=rt::heap_alloc(12,true);wr32(table,rt::alloc_thunk(callback_call_result));wr32(table+4,rt::alloc_thunk(callback_run));wr32(table+8,rt::alloc_thunk(callback_size));wr32(object,table);wr32(object+8,id);return object;}
 void pump(){ccall("SteamAPI_RunCallbacks",{});}
 }
 int main(int argc,char**argv){assert(argc==2);setenv("WRC4_DATA_DIR",argv[1],1);std::vector<uint8_t> memory(1<<20);recomp_mem=memory.data();

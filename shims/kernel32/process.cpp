@@ -9,7 +9,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <mutex>
 #include <thread>
+#include <unordered_set>
 
 #include "../shim.h"
 #include "../../platform/platform.h"
@@ -291,7 +293,17 @@ STDCALL(kernel32, GetProcAddress, 2) {
     uint32_t r = rt::guest_module_export(a[0], name, uint16_t(a[1]));
     if (!r && m) r = resolve_export(m->name, name, uint16_t(a[1]));
     if (!r) {
-        rt::log("GetProcAddress(%s, %s): not found", m ? m->name : "?", name ? name : "#ordinal");
+        // D3DX probes optional debug exports every frame. Keep the first
+        // diagnostic without flooding normal logs; full tracing keeps all.
+        static std::mutex missing_mutex;
+        static std::unordered_set<std::string> missing;
+        const std::string symbol = name ? name : "#" + std::to_string(uint16_t(a[1]));
+        bool report = g_trace;
+        if (!report) {
+            std::lock_guard lock(missing_mutex);
+            report = missing.insert(std::to_string(a[0]) + "!" + symbol).second;
+        }
+        if (report) rt::log("GetProcAddress(%s, %s): not found", m ? m->name : "?", symbol.c_str());
         set_last_error(ERROR_PROC_NOT_FOUND);
     }
     return r;
