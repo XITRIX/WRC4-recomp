@@ -1,13 +1,16 @@
 # WRC4 port status
 
-Evidence checkpoint: November 17, 2026. The complete default lift compiles and
-links as a native ARM64 macOS executable. All selected DLLs initialize, and
-startup enters WRC4.exe at `0x0062DDEC`, reaches WinMain, and completes the
-original noninteractive configuration initialization. It creates a native
-640×480 Metal-backed D3D9 window/device and presents an animated loading indicator.
-Original guest audio effects lock and execute enabled processing through FAudio.
-It has not reached the game menu. Gameplay, audible game output, saves and
-controller behavior remain unvalidated.
+Evidence checkpoint: November 17, 2026. The native ARM64 macOS build reaches the
+**original main menu**, showing Quick Stage, Rally Mode, Career, Multiplayer,
+My WRC and Options over the moving rally-video background. The actual 640×480
+backbuffer is preserved at `build/evidence/macos-main-menu.png` (frame 8,640). Normal scripted
+input advances startup and profile/tutorial prompts; the game writes a private
+298,241-byte GameProgression profile. The bounded 150-second run contains no
+fatal error, crash or reported stack imbalance.
+
+This establishes the requested macOS menu milestone. Stage gameplay, audible
+output, physical controller testing, full profile/save round-trip behavior and
+iOS/Switch hardware remain unvalidated.
 
 The supplied Steam files are read locally and never tracked or uploaded.
 
@@ -31,8 +34,8 @@ The supplied Steam files are read locally and never tracked or uploaded.
 - Direct3D 9 guest bridge and Apple/Switch platform infrastructure inherited
   from Dirt2. Dirt2 guest-address hooks, fixed shader packs and worker-map patches
   are removed. Configured paths are DXVK/MoltenVK on Apple, DXVK/NVK on Switch 1
-  and DXVK/OunceVK on Switch 2. The macOS run presents animated loading frames;
-  menu rendering and the other platform paths remain unvalidated.
+  and DXVK/OunceVK on Switch 2. Native macOS presents loading, publisher/intro
+  video and the original main menu; the other platform paths remain unvalidated.
 - Win32 compatibility added for startup includes module/CRT services, memory and
   synchronization, Global/Local memory, files/profile/version resources, mapped
   PE resource lookup, logical window state and classic-theme GDI metadata.
@@ -45,9 +48,12 @@ The supplied Steam files are read locally and never tracked or uploaded.
   global settings and runs original guest XAPO effects through FAudio, including
   enabled Process callbacks on a separate audio thread. Audible game output
   remains unvalidated.
-- DirectShow filter-graph playback backed by real ASF/WMV/WMA decoding. Real
-  menu-background and intro files pass independent guest-COM RGB/PCM delivery,
-  pause, seek, rewind and EOF checks. Engine integration remains unobserved.
+- DirectShow filter-graph playback backed by real ASF/WMV/WMA decoding and the
+  original texture renderer's preferred sample allocator. Actual native movie
+  frames and the moving menu background render correctly. The first menu-video
+  EOF/flush/segment/restart sequence returns success and subsequent Receive
+  calls succeed. Separate component tests cover RGB/PCM delivery, ownership,
+  pause, seek, rewind, reentrant EOF and bounded allocation.
 - Native callback threads can acquire their own guest CPU, stack, TEB and module
   TLS, with DLL attach/detach notifications and cleanup. Seven synthetic module
   scenarios pass, including reentrant foreign-thread notification checks.
@@ -65,12 +71,12 @@ The supplied Steam files are read locally and never tracked or uploaded.
 ## Current default lift
 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
-The current generated registry adds 77 supplemental entries (1,585 instructions),
-giving 151,851 combined function-table entries and 7,029,703 instructions in the
-module metadata. This includes entries awaiting the next build/run; generated
-entries alone do not prove execution. Selective replacement bodies are recorded separately; these
-metadata totals do not count replacement instructions as additional discovered
-code. None of these counts measures executed coverage.
+The current generated registry adds 541 supplemental entries (2,434 instructions),
+giving 152,315 combined function-table entries and 7,030,552 instructions in the
+module metadata. Selective relifting replaces 12 functions (2,984 instructions)
+across 11 copied chunks. Replacement instructions are recorded separately and
+are not added again to the base/supplement discovery totals. Generated entries
+alone do not prove execution; none of these counts measures executed coverage.
 
 The cached base-module reports contain:
 
@@ -95,7 +101,7 @@ from analysis; only the combined source list and registry select build inputs.
 
 ## Observed native startup
 
-The complete default module set compiles and links to an approximately 434 MiB
+The complete default module set compiles and links to an approximately 435 MiB
 Mach-O ARM64 executable using the local Dirt2 dependency cache. The current
 startup-debug build uses `WRC4_GENERATED_OPT_LEVEL=0`; the project default is 2.
 The executable and logs remain ignored.
@@ -111,23 +117,35 @@ LockForProcess and enabled Process methods now execute successfully through the
 guest32 FAPO adapter. This fixes the earlier failed custom effect chain and the
 resulting missing DSP-line/null RMS lookup; no effect is bypassed.
 
-The original inflate computed-jump failure at `0x008D3D33` was resolved by a
-selective complete-function relift, without bypassing decompression. The native
-run then executed its first D3D9 Present. Local captures at frames 1, 120, 240
-and 360 show changing white/gray bars at the bottom left of the black 640×480
-loading screen. The captures demonstrate an animated loading indicator; the
-menu remains unreached. Captures stay under ignored `build/screenshots/` and
-are not source-repository assets.
+Selective complete-function relifting resolved the original archive-inflate and
+later computed-switch failures without bypassing their guest logic. Additional
+vtable/deleting-destructor entries are supplied through the verified discovery
+configuration. `config/main/entries.txt` and `tools/supplement_game.py` manage
+supplemental entry points; selective replacement preserves the original mapped
+image and replaces the affected generated function bodies.
 
-The latest inspected `build/boot.log` ends on worker-thread unknown target
-`0x00768260` (return address `0x00820459`), a thin vtable jump stub during loading.
-That entry is seeded for rebuilding; its successful execution is not yet
-established at this checkpoint. Supplemental/selective lifting work continues;
-a successful build or generated replacement alone does
-not establish that the next run passes this boundary. Observed missing entries
-are managed by `config/main/entries.txt` and `tools/supplement_game.py`; selective
-replacement preserves the original image and replaces the affected generated
-function bodies. No menu has been observed.
+Across native runs, normal scripted Confirm/Start input advances animated
+loading, publisher/intro movies, the autosave warning, title screen, first-time
+profile confirmation and the video-tutorial choice. With that private profile
+present, the verified 150-second run reaches the original main menu. The visible
+menu entries and rally background in frame 8,640 establish
+this milestone independently of compilation or standalone decoder tests.
+
+Two concrete media integration failures were fixed along this path. Samples now
+come from the original renderer's preferred allocator, maintaining the lifetime
+bookkeeping needed for texture uploads. D3D9 failed-lock scratch allocations that
+could accumulate when the caller correctly skipped Unlock were removed; genuine
+lock failures allocate no scratch and return their real error. Public flush and
+new-segment sequencing also resets the renderer for EOF replay. At about 110
+seconds the original menu clip reaches EOF; BeginFlush, EndFlush, Commit,
+NewSegment and Run all return success, followed by successful Receive calls.
+The menu background remains animated after this transition.
+
+The verified 150-second boot log has no fatal error, crash or stack-imbalance
+diagnostic. This is a bounded startup/menu observation, not a long-duration
+stability or performance result. Captures remain under ignored
+`build/screenshots/`; the preserved screenshot, boot log and evidence manifest
+are in `build/evidence/`. All remain ignored.
 
 The VFS maps `C:\WRC4` to read-only installation reads with a private settings
 overlay. Writes are limited to supported small settings/log files; archive and
@@ -136,6 +154,12 @@ save-directory override redirects only saves. Canonical containment and
 symlink/hardlink checks also apply to direct private writers. Deletion is
 limited to private files without an original-backed counterpart; unsupported
 overlay deletion/whiteouts fail explicitly.
+
+The observed progression file is
+`build/run/data/C/Users/Player/AppData/Roaming/Milestone/WRC4/Saves/GameProgression`
+(298,241 bytes). The final menu run starts with that profile present. Individual
+profile fields and playable-stage saves have not been checked in a full save/reload
+round trip.
 
 The earlier four-game-module import snapshot and its unresolved-slot total are
 obsolete: both the default module set and host API coverage have changed.
@@ -175,8 +199,8 @@ and do not distribute them. Local passing results cover:
   These establish virtual Win32 state, not GDI text or native UI rendering.
 - DirectSound PCM sample output and SDL queueing under the dummy audio driver,
   buffer locking/cursors/looping/notifications/refcounts and spatial guest ABI
-  (`tests/dsound`), including active-callback teardown races. Physical playback
-  and WRC4 audio remain untested.
+  (`tests/dsound`), including active-callback teardown races. Physical DirectSound
+  playback and audible WRC4 output remain untested.
 - Real FAudio/FACT mixing, guest32 voice/bank/cue/wave interfaces, streaming,
   callbacks on independently attached guest thread contexts and native reverb
   (`tests/native_audio`). A local original menu XWB streaming test produces
@@ -194,9 +218,14 @@ and do not distribute them. Local passing results cover:
   trace-enabled production harnesses pass. This complements observed original
   game effect callbacks without establishing final menu sound.
 - Real ASF/WMV/WMA decoding and guest DirectShow delivery, pause/seek/rewind/EOF
-  checks for the supplied menu background and intro (`tests/video`). The intro produces real
-  nonzero audio; the menu-background source itself is silent. Engine-driven
-  video playback has not been observed.
+  checks for the supplied menu background and intro (`tests/video`). Preferred
+  allocator negotiation and explicit sample metadata are checked. A stateful
+  renderer rejects post-EOF samples until paired flush and NewSegment, including
+  immediate application restart while EndOfStream is still active. A separate
+  1,374-frame menu-background lifecycle run checks stable guest allocation across
+  stop/seek/restart and EOF recovery, with all frame storage released at teardown.
+  The intro produces nonzero PCM; the first menu-background source is silent.
+  Actual engine-driven video rendering is separately verified from native frames.
 - Raw UTF16 BSTR allocation/length/reallocation, guest32 16-byte VARIANT
   ownership, deep copies, guest COM AddRef/Release, output canaries and the
   observed BSTR-to-BSTR/UI4 conversions (`tests/automation`). Owned non-null
@@ -221,16 +250,15 @@ subset of host checks without fetching or uploading proprietary inputs.
 
 ## Remaining work
 
-- Reach the game menu from the EXE entry point, addressing observed discovery,
-  Windows API and guest execution failures. The current missing loading target
-  is a blocker, not an acceptable end state for the requested port.
-- Exercise the original D3DX9 effects/texture paths and any shader compiler
-  dependency; neither their presence nor completed CRT startup proves them.
-- Validate the real engine's DirectShow and XAudio2.7/XACT3.7 integration; other
-  media/playback paths remain subject to runtime evidence beyond successful
-  audio initialization and effect processing.
-- Validate graphics, audible game output, input, saves and a complete playable
-  stage on macOS.
+- Enter and complete a playable stage on macOS; validate stage graphics, physics,
+  controls, performance and longer sessions beyond the achieved main menu.
+- Exercise additional D3DX9 effects and shader compiler paths beyond the movie
+  texture transfers already observed.
+- Validate audible game output and further XAudio2.7/XACT3.7 behavior beyond
+  successful initialization, original effect callbacks and component PCM tests.
+- Test physical controller input, broader menu interaction, profile reload and
+  saving/restoring gameplay. Startup scripted input and a private profile write
+  establish narrower behavior.
 - Build, sign/install and test on iOS devices. Build with the Switch 1 and
   Switch 2 SDKs and validate on hardware. Presets, shared platform code and
   allowlisted packaging are not evidence of a working port on those targets.
@@ -251,4 +279,5 @@ saves backbuffers under `build/screenshots/`. `--trace` enables API/audio COM
 type, slot, argument, caller and result diagnostics; it is disabled by default.
 The renderer dumps the first backbuffer and every 120th Present by default;
 `--screenshot-every` and `--screenshot-count` control that capture span. A timeout
-or a moving loading indicator does not satisfy the required menu milestone.
+or a moving loading indicator alone does not establish a new menu/gameplay
+milestone; compare the actual backbuffer with the documented verified menu.

@@ -2,6 +2,16 @@
   "schema_version": 1,
   "functions": [
     {
+      "start": "0x006CA440",
+      "end": "0x006CA850",
+      "reason": "Menu property aggregation loop: unsigned CMP ECX,4/JA and five-entry table at 0x006CA83C. Native menu loading observed case 0x006CA4BE. Keep repeated values, shared aggregation state and the original SEH cleanup in one native frame."
+    },
+    {
+      "start": "0x004789E0",
+      "end": "0x00478B44",
+      "reason": "Menu sign-in-state property update: unsigned CMP EAX,3/JA and four-entry table at 0x00478B34. Native execution after declining the tutorial observed case 0x00478ACB. Preserve each temporary string's original SEH cleanup and stack cookie."
+    },
+    {
       "start": "0x00B541A0",
       "end": "0x00B5435C",
       "reason": "Menu condition evaluator with a repeated item loop, unsigned CMP EAX,5/JA and six-entry table at 0x00B54344. Native execution after the title Start input observed shared default/case 0x00B542FC. Keep its BL/CL state and loop in one native frame."

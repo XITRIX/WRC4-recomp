@@ -3,13 +3,12 @@
 Work in progress: static recompilation of the supplied Steam PC release of
 WRC 4 from x86 to portable C, using the DiRT 2 recompilation toolchain.
 The targets are **macOS ARM64, iOS ARM64, Nintendo Switch, and Switch 2**.
-The complete default lift builds as a native ARM64 macOS executable. Startup
-passes DLL/CRT initialization, reaches WinMain, completes the original
-configuration initializer, and presents an animated 640×480 loading indicator
-through the Metal-backed D3D9 window/device. Original guest audio effects now
-execute through the real FAudio mixer. Startup is still blocked by missing guest
-code during loading. The game menu has not been reached; gameplay has not been
-validated.
+The native ARM64 macOS build now reaches the **original main menu**, with a
+moving rally-video background through the Metal-backed D3D9 renderer. Normal
+scripted input advances startup and profile/tutorial prompts, and the game
+writes its private progression profile. A bounded 150-second run showed no
+fatal error, crash or reported stack imbalance. Stage gameplay,
+audible output, iOS and console hardware remain unvalidated.
 
 The local game stays in `WRC 4/` and is ignored in full. All lifted code,
 analysis, caches and build output are also ignored. A pre-commit audit checks
@@ -44,22 +43,27 @@ writes a combined source list and module registry under `generated/`.
 have conflicting preferred bases: the launcher is lifted at `0x20000000` and the
 runtime applies its HIGHLOW relocations to the original file in memory. The
 original files are never patched. D3DX9 is lifted at `0x30000000`. The current
-base lift contains 151,774 functions. The current generated registry adds 77
-supplemental entries (1,585 instructions), giving 151,851 combined function-table
-entries; some entries are pending the next startup run. These discovery counts
-include false entry points and do not measure executed coverage.
+base lift contains 151,774 functions. The current generated registry adds 541
+supplemental entries (2,434 instructions), giving 152,315 combined function-table
+entries. Selective relifting replaces 12 function bodies (2,984 instructions)
+across 11 copied chunks. Replacement instructions are not added again to the
+discovery totals; these counts include false entry points and do not measure
+executed coverage.
 
 Steam imports use a native offline profile with persistent local stats and
 achievements. Online services, overlay and DLC are unavailable. The original
 Steam DLL remains an optional analysis input in `config/optional-modules.json`,
-alongside `D3DCompiler_43.dll`; neither is in the default module registry. D3DX9
-effects, texture and compiler paths have not yet been validated by the game.
+alongside `D3DCompiler_43.dll`; neither is in the default module registry. Movie
+texture transfer is exercised; D3DX9 effects and shader compiler paths need
+further validation.
 DirectShow WMV/WMA decoding and FAudio-backed XAudio2/XACT have independent
 component tests. Actual startup initializes FACT and runs the original guest
 XAPO effects, including enabled processing on an independently attached audio
-thread. Audible game output and engine video playback remain unvalidated.
+thread. The original renderer now receives decoder frames through its preferred
+sample allocator, and menu video continues after EOF/seek/restart. Audible game
+output remains unvalidated.
 Unsupported execution stops with diagnostics.
-See [status](docs/STATUS.md) for the latest observed startup boundary.
+See [status](docs/STATUS.md) for the evidence and remaining work.
 
 Windows settings, logs and temporary files use private storage selected by
 `WRC4_DATA_DIR` (by default `~/Library/Application Support/WRC4Recomp` on Mac).
@@ -73,9 +77,9 @@ The shared approach is guest x86 state and memory → lifted C → native ARM64,
 with Windows APIs replaced by host bridges. WRC4 uses Direct3D 9. The configured
 renderer paths are DXVK → MoltenVK → Metal on Apple, DXVK → NVK on Switch,
 and DXVK → OunceVK on Switch 2. Native macOS startup has created the real
-Metal-backed D3D9 device and presented a loading indicator; no menu has been
-observed. iOS and both console paths still require device builds and hardware
-validation.
+Metal-backed D3D9 device and rendered the original main menu with its animated
+background. iOS and both console paths still require device builds and hardware
+validation; no stage or performance result is claimed for macOS.
 
 For Apple, build dependencies after initializing the pinned submodules:
 
@@ -130,8 +134,9 @@ diagnostic with private data under `build/run/data`. It writes `build/boot.log`,
 preserves older logs under `build/boot-history`, and dumps the first and periodic
 backbuffers under `build/screenshots`. Add `--trace` for Win32/audio COM arguments,
 results and callers, or `--sample-after 5` to capture native thread stacks while
-the process is alive. Captures and logs remain ignored; loading frames are not
-evidence that the menu has been reached.
+the process is alive. Captures and logs remain ignored. The verified menu
+checkpoint is documented in [status](docs/STATUS.md); a loading frame or timeout
+alone is insufficient evidence for a new milestone.
 
 The synthetic module tests run the real lifter and loader without game data.
 They cover IAT dispatch, exports, rebasing, module/TLS initialization and invalid
@@ -142,7 +147,8 @@ file writes/deletes, XInput ordinal ABI, DirectSound/X3DAudio, XAudio2/XACT,
 original-style guest XAPO interfaces and DirectShow delivery. Audio tests use
 SDL's dummy driver and verify actual PCM
 samples; they do not establish audible game output. Tests decoding user-owned
-media read it locally and are separate from synthetic CI checks. These checks
-do not establish a working game renderer or menu. CI does not upload or fetch
-private game files. See [status](docs/STATUS.md) for test locations and observed
-results, and [source provenance](docs/PROVENANCE.md).
+media read it locally and are separate from synthetic CI checks. The macOS menu
+milestone is independently verified from the actual native backbuffer, rather
+than inferred from these component tests. CI does not upload or fetch private
+game files. See [status](docs/STATUS.md) for test locations and observed results,
+and [source provenance](docs/PROVENANCE.md).

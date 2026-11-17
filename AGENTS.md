@@ -1,7 +1,7 @@
 # WRC4 recompilation
 
 The user requires macOS ARM64, iOS ARM64, Nintendo Switch and Switch 2 targets.
-This is an initial port using the neighboring Dirt2 toolchain; do not modify the
+This port uses the neighboring Dirt2 toolchain; do not modify the
 Dirt2 working tree while working on WRC4. Read README.md, docs/STATUS.md and
 config/modules.json before changing the lift/runtime.
 
@@ -45,23 +45,23 @@ The installation is read-only, with a private overlay for allowed small settings
 asset writes and original-backed deletion are unsupported. Save-directory
 redirection must not redirect all settings, logs and temporary files.
 
-At the documented November 17 startup checkpoint, the 151,774-function base
-lift builds as native ARM64. The current generated registry adds 77 supplemental
-entries (1,585 instructions), including entries awaiting the next startup run.
-DLL/CRT initialization, WinMain and noninteractive configuration pass. Native
-startup creates a 640×480 Metal-backed D3D9 window/device, initializes FACT,
-executes original guest XAPO LockForProcess and enabled Process callbacks, and
-presents an animated loading indicator (frames 1/120/240/360 captured).
-The latest inspected run stops at missing guest target `0x00768260`, a thin
-vtable jump stub now seeded for rebuilding. The menu has not been reached. Treat
+At the documented November 17 checkpoint, native macOS reaches the original main
+menu: Quick Stage, Rally Mode, Career, Multiplayer, My WRC and Options, with a
+moving rally-video background. `build/evidence/macos-main-menu.png` preserves the actual
+640×480 backbuffer capture. Normal scripted Confirm/Start input advances the
+startup/profile/tutorial prompts; a private 298,241-byte GameProgression file is
+written. The bounded 150-second run has no fatal/crash/stack-imbalance diagnostic.
+Audible output, stage gameplay, physical controller behavior and iOS/Switch
+hardware remain unvalidated. Treat
 `docs/STATUS.md` as an evidence checkpoint, and confirm the latest local log
 before repeating a blocker or claiming a new milestone. Change source/config,
 then relift/rebuild as needed; do not patch generated guest C to skip failures.
 Use the supplemental/selective lift tooling for observed missing code while
-preserving guest register/flag semantics. Selective replacement of the original
-inflate routine has passed its earlier computed-jump blocker; further loading
-targets remain under investigation. Function-table counts are discovery
-metadata, not coverage.
+preserving guest register/flag semantics. Current metadata records the
+151,774-function base plus 541 supplemental entries (2,434 instructions), with
+12 replaced function bodies (2,984 instructions) across 11 copied chunks.
+Function-table counts are discovery metadata, not executed coverage. Stage
+execution may reveal further missing code despite successful menu startup.
 
 Verify named and ordinal API signatures against the actual guest ABI. In
 particular, xinput1_3 ordinal 5 is one-argument XInputEnable; ordinal 6 is the
@@ -74,6 +74,12 @@ IXAPOParameters pointers and COM ownership, and marshal guest32 format/buffer
 descriptors. Private effect methods may use ECX/thiscall; let the original public
 wrapper invoke them. Preserve in-place PCM aliasing and preallocate processing
 buffers at LockForProcess; do not discard effects or substitute silent success.
+DirectShow must preserve the renderer's preferred allocator and return every
+issued sample through its public Release method. Seek/replay needs serialized
+BeginFlush/EndFlush, allocator Commit and NewSegment, with segment-relative
+timestamps and first-sample discontinuity. Publish EOF before original callbacks
+can synchronously notify completion. A successful Receive alone does not prove
+texture upload or presentation; inspect the native backbuffer for graphics claims.
 
 ## Useful checks
 

@@ -604,3 +604,21 @@
 00796580
 0090E300
 0094BB30
+
+# Adjacent-return scalar-deleting destructors from validated RTTI slot 0.
+# Each is 16-byte aligned, immediately follows a complete RET/RET imm,
+# and independently disassembles as the same 30-byte MSVC destructor
+# pattern with optional call 0x0062D5BF, RET 4, then INT3 padding. Native
+# profile confirmation observed 0x00B78380 from 0x00B9E9A3.
+00410170
+00473A30
+004FFE90
+00542EC0
+00568960
+00585490
+00587720
+005C9A40
+00B24C60
+00B78380
+00BC97C0
+00BCC4A0
