@@ -93,3 +93,11 @@ not opened. Offline Steam statistics use guarded replacement with rollback and
 interrupted-backup recovery, so repeated saves no longer require overwriting a
 file through Horizon rename. These paths have production-source synthetic tests;
 console save/reload and clean in-game Quit still require hardware validation.
+
+In-game termination requests ISelfController Exit on the SDL thread, through the
+public SDK service getter and the same no-input command used by the SDK itself.
+After restoring the CPU clock, a successful request waits for Horizon to close
+the process. It does not rely on applet service reference counts reaching zero
+while GPU services remain active. Failed/unavailable requests are logged and
+fall back to kernel termination. The sequencing is host-tested; clean Quit still
+needs confirmation on the console.

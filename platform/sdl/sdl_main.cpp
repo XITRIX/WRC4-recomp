@@ -11,6 +11,7 @@
 #endif
 #if defined(__SWITCH__)
 #include <switch.h>
+#include "../switch/application_exit.h"
 #include "../switch/graphics_menu.h"
 #include "../../shims/launcher/graphics_settings.h"
 #endif
@@ -59,10 +60,6 @@ std::string game_dir() { return g_game_dir; }
 void set_game_dir(const std::string& d) { g_game_dir = d; }
 }  // namespace rt
 
-#if defined(__SWITCH__)
-extern "C" u32 __nx_applet_exit_mode;
-#endif
-
 namespace platform {
 
 namespace {
@@ -82,23 +79,34 @@ void on_main(F&& f) {
 #if defined(__SWITCH__)
 [[noreturn]] void exit_process(uint32_t code) {
     on_main([code] {
+        struct ExitOperations {
+            void restore_cpu_clock() {
 #if defined(__SWITCH2__)
-        switch_platform::restore_cpu_clock();
+                switch_platform::restore_cpu_clock();
 #endif
-        // NROs normally return to hbloader. Live native GPU/guest threads make
-        // unloading our address space unsafe. libnx mode1 instead asks AM to
-        // close the application and waits for Horizon to terminate the process.
-        // Do not call _Exit/__appExit: that closes HID beneath the SDL pump.
-        __nx_applet_exit_mode = 1;
-        const auto loader_return = envGetExitFuncPtr();
-        appletExit();
-        const auto application_exit = envGetExitFuncPtr();
-        const bool notified = application_exit && application_exit != loader_return;
-        rt::log("platform: clean application exit, notification handler %s", notified ? "ready" : "unavailable");
-        std::fflush(nullptr);
-        if (notified) application_exit(int(code));
-        // Missing AM support must not jump into hbloader over live GPU memory.
-        svcExitProcess();
+            }
+            switch_platform::ApplicationExitRequest request_exit() {
+                Service* self = appletGetServiceSession_SelfController();
+                if (!self || !serviceIsActive(self)) return {false, 0};
+                // libounce db3f88a3 _appletCleanup+0x9e8 uses the same
+                // ISelfController Exit command (0), with no input/output.
+                // Calling appletExit once can only decrement a service guard
+                // while graphics services retain their applet reference.
+                return {true, serviceDispatch(self, 0)};
+            }
+            void report_and_flush(switch_platform::ApplicationExitRequest request) {
+                rt::log("platform: application Exit request, SelfController %s, result 0x%08X",
+                        request.active ? "active" : "unavailable", request.result);
+                std::fflush(nullptr);
+            }
+            [[noreturn]] void wait_for_termination() {
+                // Match the SDK's _appletInfiniteSleepLoop after a successful
+                // Exit request; AM owns process termination, not hbloader.
+                for (;;) svcSleepThread(1000000000LL);
+            }
+            [[noreturn]] void kernel_exit(uint32_t) { svcExitProcess(); }
+        } operations;
+        switch_platform::exit_application(operations, code);
     });
     svcExitProcess();
 }

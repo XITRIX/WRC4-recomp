@@ -1,10 +1,44 @@
 # WRC4 port status
 
-Latest Switch 2 gameplay feedback: the user completed a Finland stage at 720p,
+Fresh Switch 2 evidence is retrieved under
+`build/evidence/switch2-startup-crash/quit-finland-20261117T201442Z/`.
+The retained Finland/Quit run has no new guest fatal or discovery. The original
+game explicitly calls TerminateProcess(0) from `0047A224` (return `0047A22A`),
+then the native handler logs that its AM exit-notification handler is unavailable
+and falls back to kernel process exit. The earlier main ExitThread inconsistency
+is therefore not the cause of this observed Quit path. No native exception
+report was retained.
+The replacement now requests ISelfController Exit directly through the public
+SDK service getter and its verified no-input command 0, preserving SDL-main
+dispatch and CPU restoration. It waits for AM termination on success and uses
+kernel exit only on an unavailable/failed service request. It does not depend on
+appletExit reaching its final reference: SDK disassembly confirms the active GSV
+service retains an applet reference. Synthetic production ordering tests cover
+success, IPC failure and an unavailable service; the actual SDK build passes.
+Candidate NRO is 368,310,220 bytes, SHA-256
+`48d9e7ca14507fc02801949a1855874817dd07c31d352a26d3b8d2942743d962`.
+Console Quit verification and a measured Finland race remain pending.
+The replacement is installed and verified on Switch 2: all 32 application files
+passed verification, with full staged remote NRO SHA-256 readback before
+activation. The previous 9712 build is backed up. The three diagnostic settings,
+graphics configuration and game data were preserved; no automatic launch was
+performed. Deployment proof:
+`build/evidence/switch2-startup-crash/quit-fix-deploy-20261117T202407Z/`.
+The run confirms 1280×720, 60 Hz, VSync on and AA off. CPU startup readback is
+1,689,600,000 Hz. Pipeline warm-up completes 290 cached pipelines in 1,506 ms,
+before gameplay; this alone does not describe first-use compilation during racing.
+No frame CSV or profiler output exists for that run, so its FPS is still the
+user's qualitative observation. The three existing diagnostic flags for frame
+timings, guest CPU accounting and periodic Present rate were installed separately
+in private env.txt and verified. No resolution, AA, VSync, cache or game asset
+was changed. The improved logger retained the prior car-crash log correctly;
+the original game also receives successful Steam-stat store callbacks twice.
+
+Earlier Switch 2 gameplay checkpoint: the user completed a Finland stage at 720p,
 but reports performance definitely below 60 FPS and a laggy feel. Choosing Quit
 still crashes. No numeric gameplay frame-rate claim is established by this
-report; retrieving the new logs and any existing timing data is pending FTP
-reopening. The optional Switch profiler now reads CPU/GPU/memory clock rates at
+report. Before the fresh evidence above, log retrieval was pending FTP reopening.
+The optional Switch profiler now reads CPU/GPU/memory clock rates at
 its existing ten-second report boundary, with explicit per-query errors and no
 clock writes. The actual SDK compile passes. This will distinguish the startup
 CPU boost from the clocks actually in use during the next measured stage.
@@ -13,13 +47,13 @@ still called native `exit`, bypassing the Switch process-exit handler used by
 ExitProcess, TerminateProcess and a returned game entry point. That one Switch
 branch now uses the existing handler; other guest threads and non-Switch behavior
 are retained. This repairs a demonstrated lifecycle inconsistency, but the user's
-Quit crash is not yet attributed to it. The new quit log is still required.
+Quit crash was not yet attributed to it at that checkpoint.
 The full SDK build and application-only 32-file package pass. ARM64 disassembly
 confirms the main ExitThread branch now calls `platform::exit_process` rather
 than native `exit`. Candidate NRO is 368,310,220 bytes, SHA-256
 `9a0c5bd71fa10700937318d381802d788d672c5b380f904649d67037a005f7ea`.
-It has not been installed or tested on the console; the last installed build is
-still `9712bff6`. Evidence remains under
+This earlier candidate was not installed; that checkpoint's installed build was
+`9712bff6`. Evidence remains under
 `build/evidence/switch2-startup-crash/quit-finland-20261117T200549Z/`.
 
 Latest Switch 2 feedback: opening car selection and choosing Quit inside the
