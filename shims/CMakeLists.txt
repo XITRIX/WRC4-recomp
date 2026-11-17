@@ -10,6 +10,7 @@ add_library(wrc4_shims OBJECT
   steam/offline.cpp
   launcher/launcher.cpp
   launcher/display_config.cpp
+  launcher/graphics_settings.cpp
   d3dx9/math.cpp
   vfs.cpp
   kernel32/sync.cpp

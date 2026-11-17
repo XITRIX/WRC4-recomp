@@ -92,7 +92,7 @@ def main(argv=None):
     # directories enter the package, never libraries, runtime DLLs or assets.
     prefixes = [('deps', default_deps)]
     for key, label in [('WRC4_DEPS_DIR', 'base-deps'), ('WRC4_FAUDIO_DIR', 'faudio'),
-                       ('WRC4_FFMPEG_DIR', 'ffmpeg')]:
+                       ('WRC4_FFMPEG_DIR', 'ffmpeg'), ('WRC4_BOREALIS_LICENSE_DIR', 'borealis')]:
         if cache.get(key):
             prefixes.append((label, Path(cache[key])))
     seen = set()

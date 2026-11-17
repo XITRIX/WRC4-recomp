@@ -11,6 +11,8 @@
 #endif
 #if defined(__SWITCH__)
 #include <switch.h>
+#include "../switch/graphics_menu.h"
+#include "../../shims/launcher/graphics_settings.h"
 #endif
 #include <pthread.h>
 #include <unistd.h>
@@ -110,6 +112,15 @@ constexpr bool kSingleWindow = false;
 #endif
 static SDL_Window* g_shared_window = nullptr;
 static int g_shared_refs = 0;
+#if defined(WRC4_SWITCH_DXVK)
+static int g_output_width=1280,g_output_height=720;
+void configure_console_output() {
+    std::string error;
+    const auto settings=shim::launcher::load_graphics_settings(error);
+    if(error.empty()&&settings.width==1920&&settings.height==1080){g_output_width=1920;g_output_height=1080;}
+    rt::log("Switch Vulkan output configured: %dx%d",g_output_width,g_output_height);
+}
+#endif
 
 // The game sizes windows in pixels; SDL sizes them in points (HiDPI).
 float display_density() {
@@ -141,10 +152,9 @@ Window create_window(int width, int height, const char* title) {
 #if defined(WRC4_SWITCH_DXVK)
         // The loading splash is only 256x256. Every guest HWND shares this
         // window, and Vulkan's surface extent follows its initial NWindow size.
-        // Keep physical output at 720p; guest render scales use swapchain buffers.
-        constexpr int output_width = 1280, output_height = 720;
-        rt::log("Switch Vulkan output: %dx%d (guest window request %dx%d)", output_width, output_height, width, height);
-        w = SDL_CreateWindow(title, int(output_width / d), int(output_height / d),
+        // Use the selected console output rather than the splash's tiny size.
+        rt::log("Switch Vulkan output: %dx%d (guest window request %dx%d)", g_output_width, g_output_height, width, height);
+        w = SDL_CreateWindow(title, int(g_output_width / d), int(g_output_height / d),
 #else
         w = SDL_CreateWindow(title, int(width / d), int(height / d),
 #endif
@@ -205,7 +215,7 @@ void set_window_size(Window w, int width, int height) {
         const float d = display_density();
 #if defined(WRC4_SWITCH_DXVK)
         // Helper/splash HWND sizes must not resize the shared physical output.
-        SDL_SetWindowSize(static_cast<SDL_Window*>(w), int(1280 / d), int(720 / d));
+        SDL_SetWindowSize(static_cast<SDL_Window*>(w), int(g_output_width / d), int(g_output_height / d));
 #else
         SDL_SetWindowSize(static_cast<SDL_Window*>(w), int(width / d), int(height / d));
 #endif
@@ -554,6 +564,9 @@ namespace switch_platform { bool check_c11_abis(); void start_dx11_startup_watch
 #endif
 
 int main(int argc, char** argv) {
+#if defined(SDL_PLATFORM_SWITCH)
+    const bool force_graphics_menu=switch_platform::graphics_menu_override();
+#endif
     std::string dir;
     if (const char* e = std::getenv("WRC4_GAME_DIR")) dir = e;
     bool verify_modules = false;
@@ -755,9 +768,9 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(mesa_cache, ec);
         setenv("MESA_SHADER_CACHE_DIR", mesa_cache.c_str(), 0);
 #if defined(__SWITCH2__)
-        rt::log("Switch 2: Direct3D 11 -> DXVK -> OunceVK");
+        rt::log("Switch 2: Direct3D 9 -> DXVK -> OunceVK");
 #else
-        rt::log("Switch prototype: Direct3D 11 -> DXVK -> NVK (separate data directory)");
+        rt::log("Switch: Direct3D 9 -> DXVK -> NVK");
 #endif
 #endif
         rt::set_discovery_log(data + "/recomp_discovered.txt");
@@ -799,6 +812,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
+#if defined(SDL_PLATFORM_SWITCH)
+    // Borealis owns its window/GPU only until Start, before guest memory and
+    // module initialization. Its completed main loop destroys those resources.
+    if(!switch_platform::show_graphics_menu(force_graphics_menu)) return 0;
+#if defined(WRC4_SWITCH_DXVK)
+    platform::configure_console_output();
+#endif
+#endif
 #if defined(WRC4_SWITCH_DXVK)
     if (const char* test = std::getenv("WRC4_DX11_PREFLIGHT_ONLY"); test && std::strcmp(test, "0")) {
         const char* message = "DX11 preflight is not part of the D3D9 game; use the standalone graphics probe NRO";
@@ -827,7 +848,7 @@ int main(int argc, char** argv) {
 #if defined(WRC4_SWITCH_DXVK)
     vfs::set_save_dir("sdmc:/switch/wrc4/C/Users/Player/Documents/My Games/WRC4/savegame");
     g_saves_dir = vfs::save_dir();
-    rt::log("Switch DX11: shared saves at %s", vfs::save_dir().c_str());
+    rt::log("Switch D3D9: shared saves at %s", vfs::save_dir().c_str());
 #endif
 
     rt::startup_trace("startup.guest-memory.begin");

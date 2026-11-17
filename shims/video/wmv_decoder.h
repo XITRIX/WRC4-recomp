@@ -24,6 +24,7 @@ public:
     Decoder& operator=(Decoder&&) noexcept;
     Decoder(const Decoder&) = delete;
     Decoder& operator=(const Decoder&) = delete;
+    // Read-only native filesystem path, including console devoptab prefixes.
     bool open(std::string path, std::string& error);
     // False with an empty error means EOF; a nonempty error describes failure.
     // Active tracks are merged by presentation timestamp with bounded decoded

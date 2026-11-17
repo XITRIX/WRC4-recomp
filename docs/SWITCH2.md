@@ -58,3 +58,18 @@ that device game folder. Extract it with `tools/extract_directx.py` from the
 user's DirectX CABs; never include it in the executable ZIP or repository.
 Launch through title takeover. Logs/private settings use `sdmc:/switch/wrc4`.
 A successful build or transfer is not proof of device startup/rendering/gameplay.
+
+The native Borealis graphics screen appears before guest initialization. Choose
+resolution, VSync and anti-aliasing, then **Start**. **Don't show on launch** skips
+it on later runs; holding **−** while opening WRC4 always shows it again. Settings
+use guarded private storage and preserve unrelated original selections.
+The screen releases its renderer and the Switch 2 VI2 layer before DXVK starts.
+Its 720p/1080p output choice is independent of the original tiny loading splash.
+
+`prepare_borealis.py` obtains the exact public Borealis commit used by
+Moonlight-Switch, without building nested SDL/GLFW. For an existing read-only Git
+cache, pass `--source-cache /path/to/borealis`; it archives the pinned commit,
+never working-tree edits. Sources and public ROMFS resources stay under ignored
+`build/`. Standard/controller fonts are requested from the console at runtime;
+no copied system fonts are embedded. Dependency notices enter the allowlisted
+application package.

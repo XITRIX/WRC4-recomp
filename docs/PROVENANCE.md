@@ -80,3 +80,19 @@ ignored. Dependency licenses and static-link redistribution requirements still
 apply to any binary release.
 
 This project is not affiliated with the game's publisher or developer.
+
+## Switch launcher UI
+
+The native Switch frontend uses the public
+[XITRIX Borealis fork](https://github.com/XITRIX/borealis/tree/ecd896f068efe1899c09cf7b14ba548507fe7cec)
+at `ecd896f068efe1899c09cf7b14ba548507fe7cec`, also pinned by Moonlight-Switch
+`30db8fded38ae1dbeb57f34b130afebfffe8e1c5`. The preparation helper writes source
+only into ignored `build/src/borealis`. WRC4 provides its existing SDL3 target;
+the dependency's nested SDL/GLFW checkouts are not used.
+
+ROMFS includes public Material Icons and its Apache license, generic English
+UI translations and system-status/cursor images. Standard/controller glyph
+fonts come from the console's shared-font service. The upstream repository's
+copied system-font files are not packaged. The package includes Borealis and
+bundled dependency notices. The settings layout and persistence model are
+authored WRC4 source, with no UI assets taken from the Steam installation.

@@ -1,6 +1,7 @@
 # Nintendo Switch homebrew executable (included from the top-level CMakeLists
 # when WRC4_SWITCH): wrc4.elf, packaged as wrc4.nro. Primary renderer:
 # D3D9 -> DXVK -> NVK. WRC4_SWITCH_DXVK=OFF retains D3D9/deko3d.
+include(${CMAKE_CURRENT_LIST_DIR}/borealis.cmake)
 if(WRC4_SWITCH_DXVK)
   add_executable(wrc4 platform/sdl/sdl_main.cpp platform/switch/switch_platform.cpp
     platform/switch/dxvk_checks.cpp
@@ -22,6 +23,9 @@ else()
 endif()
 target_link_options(wrc4 PRIVATE "LINKER:--wrap=nvGpuChannelAppendEntry" "LINKER:--wrap=nvGpuChannelKickoff")
 endif()
+target_sources(wrc4 PRIVATE platform/switch/graphics_menu.cpp)
+set_source_files_properties(platform/switch/graphics_menu.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;-frtti")
+target_link_libraries(wrc4 PRIVATE borealis)
 # GNU ld reads each archive once: the runtime uses the lifted code's function
 # table and the lifted code calls the runtime, so they are searched as a group.
 # CMake knows RESCAN only on platforms it recognises; devkitA64's ld is GNU ld.
@@ -45,4 +49,4 @@ set(_nro_icon "${CMAKE_SOURCE_DIR}/assets/icons/wrc4-launcher.jpg")
 if(NOT EXISTS "${_nro_icon}")
   message(FATAL_ERROR "Missing project-authored NRO launcher icon: ${_nro_icon}")
 endif()
-nx_create_nro(wrc4 NACP wrc4.nacp ICON "${_nro_icon}")
+nx_create_nro(wrc4 NACP wrc4.nacp ICON "${_nro_icon}" ROMFS "${WRC4_LAUNCHER_ROMFS}")

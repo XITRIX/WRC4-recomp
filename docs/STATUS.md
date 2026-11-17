@@ -16,11 +16,22 @@ chunk/table objects; it compiles only the module registry, supplemental units an
 changed host sources. The replacement NRO is 366,541,624 bytes, SHA-256
 `5410f63c7422a9eb03017298200dbccf6eece3d0dec5c914eb97f1a1d9474b6f`.
 Its embedded project-authored JPEG matches the source asset byte for byte.
-Hardware startup with this replacement is still pending.
+The user reports that this replacement advances to the logos/legal screen but
+stalls there. The new log confirms a D3D9 device, 1280×720 reset and first Present,
+then FFmpeg rejects `sdmc:` as an unsupported URL protocol for `Bigben.WMV`.
+The media input now uses a read-only stdio AVIO adapter, preserving native device
+paths and 64-bit seek/size semantics. Original logo/menu/intro decode, EOF/seek,
+ASan/UBSan, native colon-path reproduction, descriptor ownership and DirectShow
+allocator/restart tests pass. Device validation of this next build is pending.
+Evidence: `build/evidence/switch2-startup-crash/20261117T161611Z/`.
 
 The original PC graphics/resolution options belong to its separate launcher.
-The port currently writes its private resolution settings without a visible
-launcher UI; native graphics controls remain outstanding. See `docs/DISPLAY.md`.
+Switch builds now add a Borealis prelaunch screen with 720p/1080p, VSync and
+Off/2×/4× AA, followed by Don't show on launch and Start. Holding Minus at launch
+overrides the stored hide preference. Persistence/rollback/encoding/original-file
+protection tests pass; native screen interaction still needs hardware validation.
+Borealis is fully torn down and the Switch 2 VI2 layer released before DXVK starts.
+Apple still has no visible graphics launcher. See `docs/DISPLAY.md`.
 
 Active settings/race checkpoint, November 17: the optimized native macOS build
 renders an actual **1920×1080** backbuffer. Game Options, Control Options, HUD

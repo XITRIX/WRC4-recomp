@@ -1,9 +1,11 @@
 #include "wmv_decoder.h"
+#include "stdio_input.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/mem.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
@@ -35,6 +37,8 @@ struct Decoder::Impl {
         double next_pts = 0;
     } video, audio;
     AVFormatContext* format = nullptr;
+    detail::StdioInput input;
+    AVIOContext* io = nullptr;
     AVPacket* packet = nullptr;
     AVFrame* raw = nullptr;
     SwsContext* scaler = nullptr;
@@ -77,6 +81,13 @@ struct Decoder::Impl {
         av_frame_free(&raw);
         av_packet_free(&packet);
         avformat_close_input(&format);
+        if (io) {
+            // libavformat may replace the original probe buffer. Free the
+            // current buffer, not the pointer passed to avio_alloc_context.
+            av_freep(&io->buffer);
+            avio_context_free(&io);
+        }
+        // input closes its owned FILE after the demuxer and AVIO are gone.
     }
     double timestamp(const Track& track, const AVFrame* frame) const {
         const int64_t value = frame->best_effort_timestamp;
@@ -215,7 +226,28 @@ bool Decoder::open(std::string path, std::string& error) {
     impl_.reset();
     try {
         auto state = std::make_unique<Impl>();
-        int rc = avformat_open_input(&state->format, path.c_str(), nullptr, nullptr);
+        if (path.find('\0') != std::string::npos)
+            return invalid(error, "invalid media path");
+        errno = 0;
+        std::FILE* file = std::fopen(path.c_str(), "rb");
+        if (!file) return failure(error, "open media file", AVERROR(errno ? errno : EIO));
+        state->input.reset(file);
+        state->format = avformat_alloc_context();
+        if (!state->format) return failure(error, "allocate media input", AVERROR(ENOMEM));
+        constexpr int input_buffer_size = 32768;
+        auto* buffer = static_cast<uint8_t*>(av_malloc(input_buffer_size));
+        if (!buffer) return failure(error, "allocate media input buffer", AVERROR(ENOMEM));
+        state->io = avio_alloc_context(buffer, input_buffer_size, 0, &state->input,
+            detail::StdioInput::read, nullptr, detail::StdioInput::seek);
+        if (!state->io) {
+            av_free(buffer);
+            return failure(error, "allocate media I/O", AVERROR(ENOMEM));
+        }
+        state->format->pb = state->io;
+        state->format->flags |= AVFMT_FLAG_CUSTOM_IO;
+        // Probe the already-open file. Passing a native devoptab pathname as a
+        // URL makes FFmpeg interpret its device prefix as an unknown protocol.
+        int rc = avformat_open_input(&state->format, nullptr, nullptr, nullptr);
         if (rc < 0) return failure(error, "open media input", rc);
         rc = avformat_find_stream_info(state->format, nullptr);
         if (rc < 0) return failure(error, "read media streams", rc);

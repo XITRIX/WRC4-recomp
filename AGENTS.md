@@ -87,7 +87,7 @@ preserving guest register/flag semantics. Current metadata records the
 with 396 main-module bodies replaced across 124 copied chunks and 104 D3DX9
 bodies across five copied chunks. Function-table counts are discovery metadata,
 not executed coverage. Ancillary replay controls, engine-sound authenticity, sustained stable
-frame pacing and Apple mobile/Switch hardware remain unvalidated.
+frame pacing and Apple mobile/Switch gameplay remain unvalidated.
 
 Verify named and ordinal API signatures against the actual guest ABI. In
 particular, xinput1_3 ordinal 5 is one-argument XInputEnable; ordinal 6 is the
@@ -136,3 +136,12 @@ suite for changed semantics; preserve guest calling conventions, error codes,
 buffer bounds and real state transitions. SDL dummy audio tests verify mixer
 samples and queueing, not physical playback or game audio. Logical GDI metadata
 does not imply native window drawing or text rendering.
+
+Switch prelaunch UI uses Moonlight-Switch's pinned public Borealis fork prepared
+by `tools/scripts/prepare_borealis.py`. Keep it before guest initialization and
+fully destroy its renderer before DXVK starts; Switch 2 also requires releasing
+the VI2 layer before reopening GPU access. Hold Minus overrides the private
+show-on-launch preference. Standard/controller fonts come from console services,
+not copied font files. Native graphics writes retain VFS/link guards and unrelated
+INI content. FFmpeg media input uses custom read-only stdio AVIO, because `sdmc:`
+is a native device prefix rather than an FFmpeg URL protocol.

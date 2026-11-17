@@ -45,6 +45,9 @@ if [ "$MODE" = all ] || [ "$MODE" = libraries ]; then
 fi
 [ "$MODE" != libraries ] || exit 0
 # The game consumes the WRC4 module lift. DX11 remains a native diagnostic only.
+if [ "$MODE" != probe ]; then
+    python3 tools/scripts/prepare_borealis.py
+fi
 cmake --preset switch2 -B "$BUILD_DIR" -DCMAKE_MAKE_PROGRAM="$(command -v ninja)" \
     -DWRC4_GENERATED_OPT_LEVEL=2 -DWRC4_INLINE_GUEST_MEMORY=ON \
     -DWRC4_GENERATED_ARCHIVE= -DWRC4_SWITCH_GENERATED_ARCHIVE= "${MEDIA_ARGS[@]}"

@@ -50,6 +50,18 @@ decoder merges decoded track heads by PTS with bounded lookahead; it preserves
 all frames and drains codec/resampler tails at EOF. The graph also checks that
 calling Run again while already running preserves the clock's position.
 
+The decoder uses read-only C stdio through custom AVIO callbacks, so native
+devoptab paths such as `sdmc:/switch/wrc4/WRC 4/MOVIES/Bigben.WMV` never pass
+through FFmpeg's URL protocol selection. The runner also tests short reads,
+EOF versus I/O errors, `AVSEEK_SIZE` cursor preservation, all seek origins,
+`AVSEEK_FORCE`, offsets beyond 32 bits without allocating large files, and FILE
+ownership. A temporary host directory named `sdmc:` contains only a symlink to
+the original media: the old FFmpeg URL-open call must reject that pathname,
+while the production decoder returns identical video/PCM before and after
+seeks. Repeated missing-file and malformed-media failures check descriptor
+cleanup. Add `--sanitize` to instrument these callbacks and the decoder with
+ASan/UBSan. No media is copied into the test directory or repository.
+
 The renderer check tries top-down RGB32 first, verifies every first-frame row
 against the decoder, and runs again with a sink rejecting negative height to
 exercise bottom-up fallback. Both checks require local original media and must

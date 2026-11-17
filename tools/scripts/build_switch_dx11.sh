@@ -51,6 +51,7 @@ ninja -C build/dxvk/switch-dx11 -j6
 python3 tools/scripts/prepare_switch_dxvk.py --archive
 fi
 [ "$MODE" != libraries ] || exit 0
+if [ "$MODE" != probe ]; then python3 tools/scripts/prepare_borealis.py; fi
 cmake -S . -B build/switch-dxvk -G Ninja -DCMAKE_TOOLCHAIN_FILE="$SDK/cmake/Switch.cmake" \
     -DCMAKE_MAKE_PROGRAM="$(command -v ninja)" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DWRC4_BUILD_TOOLS=OFF \
     -DWRC4_SWITCH_DXVK=ON -DWRC4_DEPS_DIR="$PREFIX"

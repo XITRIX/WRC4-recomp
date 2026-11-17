@@ -9,9 +9,9 @@ Metal-backed D3D9 renderer. The excessive race-audio gain was traced to
 missing cue routing and corrected; the user confirms the restored volume is good.
 Conservative asynchronous pipeline compilation removes the reported long freezes
 in the tested cold Sweden race. Shorter frame-time tails remain under investigation.
-Pause camera settings and Gamma Correction also open. The first Switch 2
-hardware launch fails while creating private settings; iOS and Switch 1 hardware
-remain unvalidated. See [status](docs/STATUS.md) for evidence and current blockers.
+Pause camera settings and Gamma Correction also open. Switch 2 now creates the
+renderer and reaches the logo screens; menu/gameplay validation is pending.
+iOS and Switch 1 hardware remain unvalidated. See [status](docs/STATUS.md) for evidence and current blockers.
 
 The local game stays in `WRC 4/` and is ignored in full. All lifted code,
 analysis, caches and build output are also ignored. A pre-commit audit checks
@@ -116,8 +116,10 @@ uses its D3D9 bridge. It requires the appropriate devkitPro toolchain and NVK
 SDK container support. Launch through title takeover. Switch 2 requires the
 libounce/OunceVK SDK at `DEVKITPRO` and uses `tools/scripts/build_switch2.sh` /
 `switch2` preset. Copy user-owned game files separately to
-`sdmc:/switch/wrc4/WRC 4`. The first Switch 2 hardware launch fails during private
-settings creation; menu/gameplay validation is still pending.
+`sdmc:/switch/wrc4/WRC 4`. Switch builds include a Borealis graphics screen with
+resolution, VSync, anti-aliasing, Don't show on launch and Start. Holding Minus
+while opening the NRO shows it again. Switch 2 creates its renderer and reaches
+logo screens; menu/gameplay validation is still pending.
 
 ## Verification
 

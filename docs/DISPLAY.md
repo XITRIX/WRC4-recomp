@@ -1,8 +1,18 @@
 The original PC game exposes resolution and graphics options in its separate
-launcher, rather than the in-game Options menu. The port currently seeds the
-launcher settings directly; it does not yet provide a visible graphics settings
-screen. In-game Game, Control, HUD, Audio, Camera and Gamma pages are separate.
+launcher, rather than the in-game Options menu. Switch builds provide a native
+Borealis screen before the game starts; Apple currently seeds the launcher
+settings without a visible graphics screen. In-game Game, Control, HUD, Audio,
+Camera and Gamma pages are separate.
 Resolution changes currently require restarting the game.
+
+On Switch, the prelaunch screen offers 1280×720 or 1920×1080 render/output size,
+VSync and anti-aliasing Off/2×/4×. Existing custom values are retained until
+changed. At the bottom, **Don't show on launch** remembers whether to skip the
+screen. **Start** saves and starts the game. Hold **−** while opening the NRO to
+show the screen again regardless of that preference. The preference is private
+`launcher.ini`, separate from the original game's private `Config.ini`.
+The screen is being built/tested on Switch 2; a successful compile alone does
+not establish correct device interaction or graphics support.
 
 The first run creates the original launcher's private `Config.ini` with a
 1920×1080 render size and a 60 Hz preference. The original game reads these

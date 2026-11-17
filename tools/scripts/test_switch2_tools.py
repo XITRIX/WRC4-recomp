@@ -97,7 +97,7 @@ class Switch2Tools(unittest.TestCase):
             root=Path(tmp);build=self.make_build(root)
             cache=build/'CMakeCache.txt'
             with cache.open('a') as out:
-                for key,name in [('WRC4_FAUDIO_DIR','audio'),('WRC4_FFMPEG_DIR','video')]:
+                for key,name in [('WRC4_FAUDIO_DIR','audio'),('WRC4_FFMPEG_DIR','video'),('WRC4_BOREALIS_LICENSE_DIR','ui')]:
                     prefix=root/name;(prefix/'share/licenses').mkdir(parents=True)
                     (prefix/'share/licenses/NOTICE').write_text(name+' public license')
                     (prefix/'lib').mkdir();(prefix/'lib/private.a').write_bytes(b'not a notice')
@@ -107,6 +107,7 @@ class Switch2Tools(unittest.TestCase):
             with zipfile.ZipFile(archive) as z:
                 self.assertEqual(z.read('switch/wrc4/licenses/faudio/NOTICE'),b'audio public license')
                 self.assertEqual(z.read('switch/wrc4/licenses/ffmpeg/NOTICE'),b'video public license')
+                self.assertEqual(z.read('switch/wrc4/licenses/borealis/NOTICE'),b'ui public license')
                 self.assertFalse(any(name.endswith('.a') for name in z.namelist()))
 
     def test_native_diagnostics_have_distinct_names_and_no_game_requirement(self):
