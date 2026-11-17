@@ -1,6 +1,7 @@
 // Actual XInput/core/memory/dispatch with a deterministic SDL boundary.
 #include <SDL3/SDL.h>
 #include "../../shims/shim.h"
+#include "../../shims/input/text_input.h"
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -95,6 +96,13 @@ int main(){
  assert(ordinal(3,{0,vibration})==0&&rumble.size()==stopped);
  named("XInputEnable",{1});assert(rumble.size()==stopped+2&&rumble[stopped].index==0&&rumble[stopped].left==0xAAAA&&rumble[stopped].right==0x5555);
  assert(named("XInputGetState",{0,state})==0&&rd16(state+4)==0x8002);guards(state,16);
+ // Native text input owns controller input through prompt, queued typing and
+ // release. A held accept button must not confirm the next game screen.
+ assert(shim::text_input::begin_prompt());assert(ordinal(2,{0,state})==0);neutral(state);
+ shim::text_input::cancel_prompt();assert(ordinal(2,{0,state})==0);neutral(state);
+ assert(shim::text_input::blocks_gamepad());buttons[0].fill(false);buttons[1].fill(false);
+ assert(ordinal(2,{0,state})==0&&!shim::text_input::blocks_gamepad());
+ buttons[0][SDL_GAMEPAD_BUTTON_NORTH]=true;buttons[0][SDL_GAMEPAD_BUTTON_DPAD_DOWN]=true;
  uint32_t absent=output(20);assert(ordinal(2,{4,absent})==1167);untouched(absent,20);assert(ordinal(4,{4,0,absent})==1167);untouched(absent,20);
  connected[1]=false;assert(ordinal(2,{1,absent})==1167&&closes==1);untouched(absent,20);assert(ordinal(3,{1,vibration})==1167);
  // Ordinal 6 takes three args and cannot partially overwrite GUID outputs on

@@ -1,5 +1,41 @@
 # WRC4 port status
 
+Latest Switch 2 name-entry checkpoint: after the missing text-edit method was
+lifted, the user confirms the inline field opens without crashing, but no system
+keyboard appears and the field drops to roughly 2 FPS. Static tracing identifies
+the original InputDialogKeyboard/TextEdit Win32 polling path, not XShowKeyboardUI.
+MapVirtualKeyA and ToUnicode were zero stubs, and each GetKeyState dispatched a
+separate synchronous SDL snapshot to the main thread.
+
+The new native binding observes the original FRM_NAV_EN input-readiness event
+on the exact pinned InputDialogKeyboard class and defers the full-screen system
+keyboard until its original update returns. It copies the current public GetText
+value and min/max limits before the modal prompt. Accept calls original Clear,
+feeds portable text packets through the original character/length filter, then
+uses the original PCBTN_CONFIRM action only after public length validation.
+Cancel uses PCBTN_BACK. Original exit events/destruction retire generation tokens
+and pending input; controller input is quarantined until release. No raw editor
+buffer or profile replacement is used. Apple desktop wrappers retain original
+behavior; the automatic native prompt is enabled for Switch.
+
+Physical keyboard snapshots now share a per-thread, event-invalidated cache with
+a 5 ms fallback. The actual production-source regression verifies one main-thread
+snapshot for a complete 256-key scan. Fixed US physical-key translation and the
+explicit portable text service are tested; this is not a claim of complete
+Windows IME/layout/KEYEVENTF_UNICODE emulation. Original character validation
+remains authoritative, including its supplementary-character limitations.
+
+Input, queued text, original binding ABI/CPU state, lifetime/reentrancy/reuse,
+controller release and incremental-hook preservation regressions pass. The SDK
+build compiles only two copied guest chunks and the changed host sources. All
+536 immutable base files, all 562 supplemental bodies and 37,197 unselected
+copied bodies remain exact. Main replacements are now 399 across 124 chunks.
+The new NRO SHA-256 is
+`f3aba07718911edb39b3e1bbdbcaa58ef090328da839f1370f1a929a409a1b74`.
+Device automatic keyboard, accept/cancel and field FPS tests are pending.
+Evidence: `build/evidence/auto-keyboard-20261117/` and
+`build/evidence/text-dialog-hooks-20261117/`.
+
 Latest Switch 2 device result: the user confirms that Borealis opens and Start
 advances beyond the publisher/legal logos. The log records successful handoff
 to a 1920×1080 D3D9 device/reset and original menu-background delivery. Name-entry
@@ -277,7 +313,7 @@ At the user's request, their installation was copied separately to their Switch 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
 The current generated registry adds 562 supplemental functions (3,869 instructions),
 giving 152,336 combined function-table entries and 7,031,987 instructions in the
-module metadata. Selective relifting replaces 396 main-module function bodies
+module metadata. Selective relifting replaces 399 main-module function bodies
 across 124 copied chunks, plus 104 D3DX9 bodies across five copied chunks. Replacement instructions are recorded separately and
 are not added again to the base/supplement discovery totals. Generated entries
 alone do not prove execution; none of these counts measures executed coverage.

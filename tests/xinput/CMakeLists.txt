@@ -5,7 +5,7 @@ find_package(Threads REQUIRED)
 set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
 find_path(SDL3_INCLUDE_DIR SDL3/SDL.h HINTS "${ROOT}/build/deps/macos/include" REQUIRED)
 add_executable(xinput_abi test_xinput.cpp
-  ${ROOT}/shims/input/xinput.cpp ${ROOT}/shims/core.cpp
+  ${ROOT}/shims/input/xinput.cpp ${ROOT}/shims/input/text_input.cpp ${ROOT}/shims/core.cpp
   ${ROOT}/runtime/src/memory.cpp ${ROOT}/runtime/src/heap.cpp
   ${ROOT}/runtime/src/dispatch.cpp ${ROOT}/runtime/src/loader.cpp)
 target_include_directories(xinput_abi PRIVATE ${ROOT}/runtime/include ${SDL3_INCLUDE_DIR})

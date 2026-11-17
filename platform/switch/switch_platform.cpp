@@ -14,6 +14,7 @@
 #include <string>
 
 #include "../platform.h"
+#include "text_prompt.h"
 #include "recomp/host.h"
 
 namespace {
@@ -33,13 +34,21 @@ namespace platform {
 // its asynchronous request on this thread; other callers may use a worker.
 bool prompt_text(const std::string& title, const std::string& message, const std::string& initial,
                  std::string& result) {
+    return switch_platform::prompt_text(title,message,initial,0,64,result);
+}
+} // namespace platform
+
+namespace switch_platform {
+bool prompt_text(const std::string& title,const std::string& message,const std::string& initial,
+                 unsigned minimum,unsigned maximum,std::string& result) {
     struct Prompt {
         const std::string& title;
         const std::string& message;
         const std::string& initial;
         std::string& result;
+        unsigned minimum,maximum;
         bool ok = false;
-    } prompt{title, message, initial, result};
+    } prompt{title, message, initial, result,minimum,maximum};
     auto show = [](void* data) {
         auto& p = *static_cast<Prompt*>(data);
         SwkbdConfig kbd;
@@ -52,7 +61,8 @@ bool prompt_text(const std::string& title, const std::string& message, const std
         swkbdConfigSetHeaderText(&kbd, p.title.c_str());
         swkbdConfigSetSubText(&kbd, p.message.c_str());
         swkbdConfigSetInitialText(&kbd, p.initial.c_str());
-        swkbdConfigSetStringLenMax(&kbd, 64);
+        swkbdConfigSetStringLenMin(&kbd,p.minimum);
+        swkbdConfigSetStringLenMax(&kbd,p.maximum);
         char out[256] = {};
         rc = swkbdShow(&kbd, out, sizeof out);
         swkbdClose(&kbd);
@@ -62,12 +72,15 @@ bool prompt_text(const std::string& title, const std::string& message, const std
     };
     // The pending XLive request lets the game keep presenting. Park it while
     // the system owns the screen, and resume on success, cancellation or error.
-    set_game_paused(true);
+    platform::set_game_paused(true);
     const bool dispatched = SDL_RunOnMainThread(show, &prompt, true);
-    set_game_paused(false);
+    platform::set_game_paused(false);
     if (!dispatched) rt::log("platform: HOS keyboard dispatch failed: %s", SDL_GetError());
     return dispatched && prompt.ok;
 }
+} // namespace switch_platform
+
+namespace platform {
 
 // No two-button dialog on Horizon outside a graphics stack: the first option.
 int choose(const std::string& title, const std::string& message, const std::string&, const std::string&) {

@@ -2,7 +2,9 @@
 #include <SDL3/SDL.h>
 #include "recomp/host.h"
 #include "../../shims/shim.h"
+#include "../../shims/input/text_input.h"
 #include "../../platform/platform.h"
+#include "../../shims/input/host_input.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +17,8 @@ uint32_t teb, thread_id=1;
 bool on_main=false, cursor_visible=true, deny_creation=false;
 uint32_t wait_result=258;
 uint32_t host_created=0, host_destroyed=0;
+Uint64 input_ticks=123;
+unsigned main_dispatches=0;
 std::array<bool,SDL_SCANCODE_COUNT> keys{};
 SDL_Keymod modifiers=SDL_KMOD_NONE;
 SDL_Window* fake_window=reinterpret_cast<SDL_Window*>(0x1234);
@@ -40,14 +44,14 @@ const RecompModule recomp_modules[]={{"main.exe",&recomp_image_info,nullptr,0,nu
 const uint32_t recomp_module_count=1;
 void recomp_resume_at(uint32_t){std::abort();}
 SDL_InitFlags SDL_WasInit(SDL_InitFlags flags){return flags;}
-bool SDL_RunOnMainThread(SDL_MainThreadCallback cb,void* data,bool){assert(!on_main);on_main=true;cb(data);on_main=false;return true;}
+bool SDL_RunOnMainThread(SDL_MainThreadCallback cb,void* data,bool){assert(!on_main);++main_dispatches;on_main=true;cb(data);on_main=false;return true;}
 const bool* SDL_GetKeyboardState(int* n){assert(on_main);*n=SDL_SCANCODE_COUNT;return keys.data();}
 SDL_Window* SDL_GetKeyboardFocus(){assert(on_main);return fake_window;}
 SDL_Keymod SDL_GetModState(){assert(on_main);return modifiers;}
 SDL_MouseButtonFlags SDL_GetMouseState(float* x,float* y){assert(on_main);*x=10.5f;*y=20.5f;return SDL_BUTTON_LMASK;}
 SDL_Window* SDL_GetMouseFocus(){assert(on_main);return fake_window;}
 bool SDL_GetWindowSize(SDL_Window*,int* w,int* h){assert(on_main);*w=400;*h=300;return true;}
-Uint64 SDL_GetTicks(){return 123;}
+Uint64 SDL_GetTicks(){return input_ticks;}
 bool SDL_SetWindowTitle(SDL_Window*,const char*){assert(on_main);return true;}
 bool SDL_ShowCursor(){assert(on_main);cursor_visible=true;return true;}
 bool SDL_HideCursor(){assert(on_main);cursor_visible=false;return true;}
@@ -68,8 +72,83 @@ const std::vector<DisplayMode>& display_modes(){static const std::vector<Display
 STDCALL(kernel32, WaitForMultipleObjects, 4) {
  assert(a[0]==1 && a[1] && a[3]==0);return wait_result;
 }
+void keyboard_translation_tests(X86& cpu){
+ const uint32_t state=rt::heap_alloc(256,true),out=rt::heap_alloc(16,true);
+ auto map=[&](uint32_t code,uint32_t type){const auto stack=cpu.esp;const auto result=call(cpu,"MapVirtualKeyA",{code,type});assert(cpu.esp==stack);return result;};
+ assert(map('A',0)==0x1E&&map(0x1E,1)=='A'&&map('A',2)=='A');
+ assert(map(0x10,0)==0x2A&&map(0xA1,0)==0x36);
+ assert(map(0xE01D,1)==0x11&&map(0xE01D,3)==0xA3&&map(0xA3,4)==0xE01D&&map(0xA3,0)==0x1D);
+ assert(map(0xE038,3)==0xA5&&map(0xE01C,1)==13);
+ assert(map(0x24,4)==0xE047&&map(0x67,4)==0x47&&map(0x47,1)==0x24&&map(0xE047,1)==0x24);
+ assert(map(0x90,4)==0xE045&&map(0x45,1)==0x90);
+ assert(map(0xBD,2)=='-'&&map(0xBB,2)=='='&&map(0xDE,2)=='\'');
+ assert(!map(0xFFFF,0)&&!map('A',5)&&!map(0xFFFF,1));
+ auto translate=[&](uint32_t vk,uint32_t scan=0,uint32_t flags=0,uint32_t input=0){
+  std::memset(rt::host_ptr(out),0xA5,16);const auto stack=cpu.esp;
+  const auto result=call(cpu,"ToUnicode",{vk,scan,input?input:state,out+2,1,flags});assert(cpu.esp==stack&&rd16(out)==0xA5A5&&rd32(out+4)==0xA5A5A5A5);return result;
+ };
+ for(uint32_t letter='A';letter<='Z';++letter){
+  std::memset(rt::host_ptr(state),0,256);assert(translate(letter)==1&&rd16(out+2)==letter+32);
+  wr8(state+0x10,0x80);assert(translate(letter)==1&&rd16(out+2)==letter);
+  wr8(state+0x14,1);assert(translate(letter)==1&&rd16(out+2)==letter+32);
+  wr8(state+0x10,0);assert(translate(letter)==1&&rd16(out+2)==letter);
+ }
+ std::memset(rt::host_ptr(state),0,256);
+ for(const auto& pair:std::array<std::array<uint32_t,3>,5>{{{{'1','1','!'}},{{'2','2','@'}},{{0xBD,'-','_'}},{{0xDB,'[','{'}},{{0xDC,'\\','|'}}}}){
+  assert(translate(pair[0])==1&&rd16(out+2)==pair[1]);wr8(state+0xA1,0x80);assert(translate(pair[0])==1&&rd16(out+2)==pair[2]);wr8(state+0xA1,0);
+ }
+ wr8(state+0x11,0x80);assert(translate('C')==1&&rd16(out+2)==3);assert(translate(13)==1&&rd16(out+2)==10);
+ assert(translate(8)==1&&rd16(out+2)==127);assert(!translate('2')&&rd16(out+2)==0xA5A5);
+ wr8(state+0x10,0x80);assert(translate('2')==1&&rd16(out+2)==0);assert(translate('6')==1&&rd16(out+2)==30);assert(translate(0xBD)==1&&rd16(out+2)==31);
+ std::memset(rt::host_ptr(state),0,256);assert(translate(0x61)==1&&rd16(out+2)=='1');wr8(state+0x90,1);assert(translate(0x61)==1&&rd16(out+2)=='1');
+ assert(translate('A',0,4)==1&&rd16(out+2)=='a'); // No state mutation or consumption.
+ assert(translate('A',0,4)==1&&rd16(out+2)=='a');assert(!translate(0x70)&&rd16(out+2)==0xA5A5);
+ assert(!translate('A',0,2)&&rd16(out+2)==0xA5A5);wr8(state+0x12,0x80);assert(!translate('A')&&rd16(out+2)==0xA5A5);wr8(state+0x12,0);
+ // Real game sequence consumes a full256-key snapshot, including Caps/Shift.
+ keys[SDL_SCANCODE_A]=true;keys[SDL_SCANCODE_LSHIFT]=true;modifiers=SDL_KMOD_CAPS|SDL_KMOD_LSHIFT;
+ assert(call(cpu,"GetKeyboardState",{state}));assert(translate('A',map('A',0))==1&&rd16(out+2)=='a');keys.fill(false);modifiers=SDL_KMOD_NONE;
+ std::memset(rt::host_ptr(out),0xA5,16);
+ for(uint32_t capacity:{0u,0xFFFFFFFFu})assert(!call(cpu,"ToUnicode",{'A',0,state,out+2,capacity,0})&&shim::last_error()==shim::ERROR_INVALID_PARAMETER&&rd32(out)==0xA5A5A5A5);
+ assert(!call(cpu,"ToUnicode",{'A',0,1,out+2,1,0})&&shim::last_error()==shim::ERROR_INVALID_PARAMETER);
+ assert(!call(cpu,"ToUnicode",{'A',0,state,0,1,0}));assert(!call(cpu,"ToUnicode",{'A',0,state,0xFFFFFFFE,2,0}));
+ assert(!call(cpu,"ToUnicode",{0x100,0,state,out+2,1,0})&&rd16(out+2)==0xA5A5);
+ assert(call(cpu,"ToUnicode",{'A',0,0,out+2,1,0})==1&&rd16(out+2)=='a');
+ rt::heap_free(state);rt::heap_free(out);
+}
+void text_input_integration_tests(X86& cpu){
+ const uint32_t state=rt::heap_alloc(256,true),out=rt::heap_alloc(16,true);std::string error;
+ assert(shim::text_input::begin_prompt());assert(shim::text_input::submit(u"aa",1,error));assert(shim::text_input::send_control(13,error));
+ for(const auto key:std::array<uint32_t,4>{{8,0xE7,0xE7,13}}){
+  const uint16_t expected=key==0xE7?'a':uint16_t(key);
+  const auto stack=cpu.esp;assert(call(cpu,"GetKeyboardState",{state})&&cpu.esp==stack&&rd8(state+key)==0x80);
+  for(uint32_t vk=0;vk<256;++vk)assert(bool(call(cpu,"GetKeyState",{vk})&0x8000)==bool(rd8(state+vk)&0x80));
+  assert(call(cpu,"GetAsyncKeyState",{key})==0x8001);assert(call(cpu,"GetAsyncKeyState",{key})==0x8000);
+  for(int repeat=0;repeat<3;++repeat){std::memset(rt::host_ptr(out),0xA5,16);assert(call(cpu,"ToUnicode",{key,call(cpu,"MapVirtualKeyA",{key,0}),state,out+2,3,0})==1);assert(rd16(out)==0xA5A5&&rd16(out+2)==expected&&rd32(out+4)==0xA5A5A5A5&&cpu.esp==stack);}
+  assert(call(cpu,"GetKeyboardState",{state})&&rd8(state+key)==0);assert(!call(cpu,"GetKeyState",{key}));assert(!call(cpu,"GetAsyncKeyState",{key}));
+  std::memset(rt::host_ptr(out),0xA5,16);assert(!call(cpu,"ToUnicode",{key,call(cpu,"MapVirtualKeyA",{key,0}),state,out+2,3,0})&&rd32(out)==0xA5A5A5A5);
+ }
+ assert(shim::text_input::blocks_gamepad());shim::text_input::observe_controller_neutral(true);assert(!shim::text_input::blocks_gamepad());
+ assert(shim::text_input::begin_prompt());shim::text_input::cancel_prompt();assert(call(cpu,"GetKeyboardState",{state})&&!call(cpu,"GetKeyState",{0xE7}));shim::text_input::observe_controller_neutral(true);
+ rt::heap_free(state);rt::heap_free(out);
+}
+void snapshot_caching_tests(X86& cpu){
+ const auto state=rt::heap_alloc(256,true);keys.fill(false);modifiers=SDL_KMOD_NONE;
+ shim::invalidate_host_input_snapshot();const auto before=main_dispatches;
+ assert(call(cpu,"GetKeyboardState",{state}));
+ for(unsigned key=0;key<256;++key)assert(bool(call(cpu,"GetKeyState",{key})&0x8000)==bool(rd8(state+key)&0x80));
+ assert(main_dispatches==before+1); // One physical snapshot for an entire editor sweep.
+ keys[SDL_SCANCODE_A]=true;shim::invalidate_host_input_snapshot();
+ assert(call(cpu,"GetKeyState",{'A'})==0x8000&&main_dispatches==before+2);
+ input_ticks+=4;assert(call(cpu,"GetKeyState",{'A'})==0x8000&&main_dispatches==before+2);
+ input_ticks+=1;assert(call(cpu,"GetKeyState",{'A'})==0x8000&&main_dispatches==before+3);
+ assert(call(cpu,"GetKeyboardState",{state})&&main_dispatches==before+4); // Explicit polls refresh.
+ keys.fill(false);shim::invalidate_host_input_snapshot();rt::heap_free(state);
+}
 int main(){
  assert(rt::mem_init());teb=rt::vm_alloc(0,0x1000,true);X86 cpu{};cpu.esp=rt::vm_alloc(0,0x10000,true)+0xF000;
+ keyboard_translation_tests(cpu);
+ text_input_integration_tests(cpu);
+ snapshot_caching_tests(cpu);
  const uint32_t buffer=rt::heap_alloc(2048,true),wc=rt::heap_alloc(40,true),title=wide("Rally \xF0\x9F\x8F\x81"),cls=wide("RallyClass");
  // Actual startup shape: pre-Vista NONCLIENTMETRICSW is exactly 500 bytes.
  std::memset(rt::host_ptr(buffer),0xA5,1024);wr32(buffer,500);
@@ -187,9 +266,10 @@ int main(){
  wr32(buffer,121);wr32(buffer+4,241);assert(call(cpu,"ScreenToClient",{hwnd,buffer}));assert(rd32(buffer)==21 && rd32(buffer+4)==41);
  assert(call(cpu,"GetCursorPos",{buffer}));assert(rd32(buffer)==121 && rd32(buffer+4)==241);
  keys[SDL_SCANCODE_A]=true;modifiers=SDL_KMOD_CAPS;
+ shim::invalidate_host_input_snapshot();
  assert(call(cpu,"GetAsyncKeyState",{'A'})==0x8001);assert(call(cpu,"GetAsyncKeyState",{'A'})==0x8000);
  assert(call(cpu,"GetKeyState",{20})==1);assert(call(cpu,"GetKeyboardState",{buffer}));assert(rd8(buffer+'A')==0x80 && rd8(buffer+20)==1);
- keys[SDL_SCANCODE_A]=false;assert(call(cpu,"GetAsyncKeyState",{'A'})==0);
+ keys[SDL_SCANCODE_A]=false;shim::invalidate_host_input_snapshot();assert(call(cpu,"GetAsyncKeyState",{'A'})==0);
  assert(call(cpu,"LoadCursorW",{0,32512})==32512);call(cpu,"SetCursor",{32512});assert(cursor_visible);call(cpu,"SetCursor",{0});assert(!cursor_visible);
  std::memset(rt::host_ptr(buffer),0xA5,224);wr16(buffer+68,220);assert(call(cpu,"EnumDisplaySettingsW",{0,0xFFFFFFFF,buffer}));
  assert(rd16(buffer+68)==220 && rd32(buffer+168)==32 && rd32(buffer+172)==1920 && rd32(buffer+176)==1080 && rd32(buffer+184)==60);assert(rd32(buffer+220)==0xA5A5A5A5);

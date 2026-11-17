@@ -84,7 +84,7 @@ then relift/rebuild as needed; do not patch generated guest C to skip failures.
 Use the supplemental/selective lift tooling for observed missing code while
 preserving guest register/flag semantics. Current metadata records the
 151,774-function base plus 562 supplemental functions (3,869 instructions),
-with 396 main-module bodies replaced across 124 copied chunks and 104 D3DX9
+with 399 main-module bodies replaced across 124 copied chunks and 104 D3DX9
 bodies across five copied chunks. Function-table counts are discovery metadata,
 not executed coverage. Ancillary replay controls, engine-sound authenticity, sustained stable
 frame pacing and Apple mobile/Switch gameplay remain unvalidated.
@@ -145,3 +145,15 @@ show-on-launch preference. Standard/controller fonts come from console services,
 not copied font files. Native graphics writes retain VFS/link guards and unrelated
 INI content. FFmpeg media input uses custom read-only stdio AVIO, because `sdmc:`
 is a native device prefix rather than an FFmpeg URL protocol.
+
+Switch text-entry integration is in `shims/game/text_dialog.cpp`: observe the
+pinned original InputDialogKeyboard FRM_NAV_EN event, then defer OSK until update
+returns. Keep original bodies through selective hooks; never infer text focus
+from generic keyboard polling or write the editor/profile buffer directly.
+Prefill via public GetText/limits, Clear through its public method, queue accepted
+characters through original validation, and use original confirm/back actions.
+Keep token checks across modal calls and retire pending input on original exit
+and destruction. Host input snapshots are event-invalidated with a bounded
+5 ms cache; one editor scan must not dispatch hundreds of main-thread queries.
+Use selective incremental grafting for new hooks to preserve existing compiled
+body/header hashes; full-mode regeneration may reflect newer lifter changes.

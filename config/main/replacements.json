@@ -2,6 +2,21 @@
   "schema_version": 1,
   "functions": [
     {
+      "start": "0x00B7EE90",
+      "end": "0x00B7EEC5",
+      "reason": "Original InputDialogKeyboard event observer: primary RTTI vtable 0x00E81EF4 slot 6 receives FRM_NAV_EN and FRM_EXIT_end. Preserve the complete thiscall event(const char*) body and RET4 as _orig; observe only validated dialog instances after original event handling."
+    },
+    {
+      "start": "0x006D8390",
+      "end": "0x006D8450",
+      "reason": "Original InputDialogKeyboard update observer: vtable 0x00E81EF4 slot 8, thiscall update(float dt), RET4. Preserve base update, original length validation and original engine-window foreground check before the deferred native keyboard bridge processes an armed lifecycle episode."
+    },
+    {
+      "start": "0x006D81B0",
+      "end": "0x006D8279",
+      "reason": "Original InputDialogKeyboard destructor observer: deleting wrapper 0x006DB560 invokes this complete RET0 body, which unregisters the listener and destroys the embedded TextEdit. Retain original SEH and destruction; retire the native keyboard request without changing guest widget fields."
+    },
+    {
       "start": "0x006CA440",
       "end": "0x006CA850",
       "reason": "Menu property aggregation loop: unsigned CMP ECX,4/JA and five-entry table at 0x006CA83C. Native menu loading observed case 0x006CA4BE. Keep repeated values, shared aggregation state and the original SEH cleanup in one native frame."

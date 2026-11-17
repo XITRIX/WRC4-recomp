@@ -17,6 +17,7 @@
 
 #include "../shim.h"
 #include "../d3d9/capture.h"
+#include "text_input.h"
 
 using namespace shim;
 
@@ -295,6 +296,13 @@ STDCALL_ORD(xinput1_3, 2, 2) {  // XInputGetState(index, XINPUT_STATE*)
     }
 #endif
     if (idx == 0) { apply_script(s); apply_command(s); }
+    if (text_input::blocks_gamepad()) {
+        bool neutral=true;
+        for(auto* pad:g_pads)if(pad&&read_pad(pad).buttons)neutral=false;
+        if(!g_pads[0]&&read_keyboard().buttons)neutral=false;
+        text_input::observe_controller_neutral(neutral);
+        if(text_input::blocks_gamepad())s=PadState{};
+    }
     if (!g_enabled) s = PadState{};
     if (!(s == g_last[idx])) {
         g_last[idx] = s;

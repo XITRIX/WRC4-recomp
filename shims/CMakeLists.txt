@@ -11,6 +11,7 @@ add_library(wrc4_shims OBJECT
   launcher/launcher.cpp
   launcher/display_config.cpp
   launcher/graphics_settings.cpp
+  game/text_dialog.cpp
   d3dx9/math.cpp
   vfs.cpp
   kernel32/sync.cpp
@@ -40,6 +41,7 @@ add_library(wrc4_shims OBJECT
   audio/native_audio.cpp
   ../third_party/faudio/F3DAudio.c
   input/dinput8.cpp
+  input/text_input.cpp
   input/xinput.cpp
   d3dx9/d3dx9.cpp
   video/bink.cpp

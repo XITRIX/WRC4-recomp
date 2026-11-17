@@ -73,3 +73,11 @@ never working-tree edits. Sources and public ROMFS resources stay under ignored
 `build/`. Standard/controller fonts are requested from the console at runtime;
 no copied system fonts are embedded. Dependency notices enter the allowlisted
 application package.
+
+Text-entry dialogs open the standard full-screen system keyboard automatically
+when the original game enables the dialog. Current text and length limits are
+prefilled. OK feeds the original editor and confirms after validation; Cancel
+runs the original Back/Escape action. Input stays captured until the controller
+buttons are released. This build requires device verification of those paths.
+The physical keyboard query cache also removes the per-key main-thread round
+trips that were implicated in the reported 2 FPS text field.

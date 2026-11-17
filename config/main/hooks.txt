@@ -1,0 +1,7 @@
+# Original InputDialogKeyboard lifecycle observers. The recompiler retains each
+# complete guest body as f_<address>_orig; the portable bridge calls it and
+# preserves its register, flag and stack results before observing the event.
+# Bind only after validating WRC4.exe SHA256 and the original RTTI vtable.
+00B7EE90 # thiscall event(const char*), RET4; FRM_NAV_EN / FRM_EXIT_end
+006D8390 # InputDialogKeyboard::update(float), RET4; deferred native keyboard
+006D81B0 # InputDialogKeyboard destructor, RET0; retire pending request

@@ -5,7 +5,7 @@ find_package(Threads REQUIRED)
 set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
 find_path(SDL3_INCLUDE_DIR SDL3/SDL.h HINTS "${ROOT}/build/deps/macos/include" REQUIRED)
 add_executable(user32_state test_user32.cpp
-  ${ROOT}/shims/user32/user32.cpp ${ROOT}/shims/core.cpp
+  ${ROOT}/shims/user32/user32.cpp ${ROOT}/shims/core.cpp ${ROOT}/shims/input/text_input.cpp
   ${ROOT}/runtime/src/memory.cpp ${ROOT}/runtime/src/heap.cpp
   ${ROOT}/runtime/src/dispatch.cpp ${ROOT}/runtime/src/loader.cpp)
 target_include_directories(user32_state PRIVATE ${ROOT}/runtime/include ${SDL3_INCLUDE_DIR})
@@ -19,3 +19,8 @@ target_include_directories(launcher_hook PRIVATE ${ROOT}/runtime/include)
 target_compile_features(launcher_hook PRIVATE cxx_std_17)
 target_compile_options(launcher_hook PRIVATE -UNDEBUG)
 add_test(NAME launcher_builtin_noninteractive COMMAND launcher_hook)
+add_executable(text_input_queue test_text_input.cpp ${ROOT}/shims/input/text_input.cpp)
+target_compile_features(text_input_queue PRIVATE cxx_std_17)
+target_compile_options(text_input_queue PRIVATE -UNDEBUG)
+target_link_libraries(text_input_queue PRIVATE Threads::Threads)
+add_test(NAME text_input_queue COMMAND text_input_queue)

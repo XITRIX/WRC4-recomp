@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cwctype>
@@ -18,6 +19,9 @@
 #include "../../platform/platform.h"
 #include "../guest_printf.h"
 #include "../shim.h"
+#include "../input/keyboard_layout.h"
+#include "../input/host_input.h"
+#include "../input/text_input.h"
 
 using namespace shim;
 
@@ -55,6 +59,7 @@ std::map<uint32_t,uint32_t> g_queue_changed;
 uint32_t g_next_message = 0xC000;
 uint32_t g_cursor = 0;
 std::array<bool,256> g_async_keys{};
+std::atomic<uint64_t> g_input_generation{1};
 constexpr uint32_t kInvalidWindow = 1400, kInvalidMenu = 1401;
 uint32_t g_next_hwnd = 0x00010010, g_next_atom = 0xC000;
 uint32_t g_focus = 0;
@@ -234,6 +239,7 @@ void write_rect(uint32_t r, int32_t l, int32_t t, int32_t rr, int32_t b) {
 }  // namespace
 
 namespace shim {
+void invalidate_host_input_snapshot() { g_input_generation.fetch_add(1,std::memory_order_release); }
 // Host window behind an HWND (used by the D3D9 bridge).
 void* host_window(uint32_t hwnd) {
     std::lock_guard lk(g_mu);
@@ -257,6 +263,7 @@ void post_message(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
 }
 
 uint32_t post_host_window_focus(void* host, bool focused, void* keyboard_focus) {
+    invalidate_host_input_snapshot();
     std::lock_guard lk(g_mu);
     if (!host) return 0;
     // Mobile platforms may share one physical window between guest HWNDs.
@@ -639,8 +646,24 @@ STDCALL(user32, SetWindowsHookExA, 4) { set_last_error(ERROR_NOT_SUPPORTED); ret
 STDCALL(user32, UnhookWindowsHookEx, 1) { set_last_error(ERROR_INVALID_HANDLE); return 0; }
 STDCALL(user32, CallNextHookEx, 4) { return 0; }
 STDCALL(user32, SendInput, 3) { set_last_error(ERROR_NOT_SUPPORTED); return 0; }
-STDCALL(user32, MapVirtualKeyA, 2) { return 0; }
-STDCALL(user32, ToUnicode, 6) { return 0; }
+STDCALL(user32, MapVirtualKeyA, 2) {
+    return keyboard_layout::map_virtual_key(a[0],a[1]);
+}
+STDCALL(user32, ToUnicode, 6) {
+    // Fixed en-US fallback, independent of host layout. No dead-key/AltGr/IME
+    // composition or stateful Alt+numpad entry is claimed by this bridge.
+    if(a[0]>255 || int32_t(a[4])<=0 || !desktop_span(a[3],uint64_t(a[4])*2) ||
+       (a[2]&&!desktop_span(a[2],256))) {set_last_error(ERROR_INVALID_PARAMETER);return 0;}
+    char16_t result=0;
+    const auto* state=a[2]?static_cast<const uint8_t*>(rt::host_ptr(a[2])):nullptr;
+    char16_t packet[2]{};int count=0;
+    if(text_input::unicode_packet(a[0],a[1],state,packet,int32_t(a[4]),count)){
+        for(int i=0;i<count;++i)wr16(a[3]+2*uint32_t(i),uint16_t(packet[i]));
+        return uint32_t(count);
+    }
+    if(!keyboard_layout::unicode(a[0],a[1],state,a[5],result))return 0;
+    wr16(a[3],uint16_t(result));return 1; // No terminator beyond the returned count.
+}
 STDCALL(user32, CharLowerA, 1) {
     if (a[0] < 0x10000) return uint32_t(std::tolower(int(a[0])));
     for (uint32_t p = a[0]; rd8(p); ++p) wr8(p, uint8_t(std::tolower(rd8(p))));
@@ -771,21 +794,37 @@ struct InputSnapshot {
     float mouse_x = 0, mouse_y = 0;
     SDL_Window* mouse_window = nullptr;
     int host_width = 0, host_height = 0;
+    bool foreground = false;
 };
-InputSnapshot input_snapshot() {
-    InputSnapshot result;
-    if (!(SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO)) return result;
-    SDL_RunOnMainThread([](void* data) {
-        auto& snapshot = *static_cast<InputSnapshot*>(data);
+InputSnapshot input_snapshot(bool force=false) {
+    struct Cache {InputSnapshot value;uint64_t generation=0;Uint64 ticks=0;bool valid=false;};
+    thread_local Cache cache;
+    if (!(SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO)) {cache.valid=false;return {};}
+    const auto generation=g_input_generation.load(std::memory_order_acquire);
+    const Uint64 ticks=SDL_GetTicks();
+    // A text editor queries all 256 keys after GetKeyboardState. Dispatching
+    // each query to SDL's main thread turns that one update into hundreds of
+    // blocking round trips. Physical events invalidate immediately; the 5 ms
+    // fallback also bounds stale state for callers without a message pump.
+    if(!force&&cache.valid&&cache.generation==generation&&ticks-cache.ticks<5)return cache.value;
+    struct Capture {InputSnapshot value;uint64_t generation=0;Uint64 ticks=0;} captured;
+    const bool captured_ok=SDL_RunOnMainThread([](void* data) {
+        auto& capture=*static_cast<Capture*>(data);
+        auto& snapshot=capture.value;
         int count = 0;
         const bool* keys = SDL_GetKeyboardState(&count);
-        if (keys && SDL_GetKeyboardFocus()) std::copy_n(keys, std::min<int>(count, SDL_SCANCODE_COUNT), snapshot.keys.begin());
+        snapshot.foreground = SDL_GetKeyboardFocus()!=nullptr;
+        if (keys && snapshot.foreground) std::copy_n(keys, std::min<int>(count, SDL_SCANCODE_COUNT), snapshot.keys.begin());
         snapshot.modifiers = SDL_GetModState();
         snapshot.buttons = SDL_GetMouseState(&snapshot.mouse_x, &snapshot.mouse_y);
         snapshot.mouse_window = SDL_GetMouseFocus();
         if (snapshot.mouse_window) SDL_GetWindowSize(snapshot.mouse_window, &snapshot.host_width, &snapshot.host_height);
-    }, &result, true);
-    return result;
+        capture.generation=g_input_generation.load(std::memory_order_acquire);
+        capture.ticks=SDL_GetTicks();
+    }, &captured, true);
+    if(!captured_ok){cache.valid=false;return {};}
+    cache={captured.value,captured.generation,captured.ticks,true};
+    return cache.value;
 }
 SDL_Scancode key_scan(uint32_t key) {
     if (key >= 'A' && key <= 'Z') return SDL_Scancode(SDL_SCANCODE_A + key - 'A');
@@ -1036,15 +1075,21 @@ STDCALL(user32, ScreenToClient, 2) { return coordinates(a[0],a[1],true); }
 STDCALL(user32, ClientToScreen, 2) { return coordinates(a[0],a[1],false); }
 STDCALL(user32, GetAsyncKeyState, 1) {
     if (a[0]>=256) return 0;
-    const bool down = (key_state(input_snapshot(),a[0]) & 0x8000) != 0;
+    uint32_t state=0;
+    if(!text_input::virtual_key_state(a[0],state))state=key_state(input_snapshot(),a[0]);
+    const bool down = (state & 0x8000) != 0;
     std::lock_guard lk(g_mu); const bool pressed = down && !g_async_keys[a[0]]; g_async_keys[a[0]]=down;
     return (down?0x8000:0) | (pressed?1:0);
 }
-STDCALL(user32, GetKeyState, 1) { return key_state(input_snapshot(),a[0]); }
+STDCALL(user32, GetKeyState, 1) {
+    uint32_t state=0;
+    return text_input::virtual_key_state(a[0],state)?state:key_state(input_snapshot(),a[0]);
+}
 STDCALL(user32, GetKeyboardState, 1) {
-    if (!a[0]) { set_last_error(ERROR_INVALID_PARAMETER); return 0; }
-    const auto input = input_snapshot();
+    if (!desktop_span(a[0],256)) { set_last_error(ERROR_INVALID_PARAMETER); return 0; }
+    const auto input = input_snapshot(true);
     for (uint32_t i=0;i<256;++i) { const uint32_t state=key_state(input,i); wr8(a[0]+i,uint8_t((state>>8)|(state&1))); }
+    text_input::poll_keyboard(static_cast<uint8_t*>(rt::host_ptr(a[0])),input.foreground);
     return 1;
 }
 STDCALL(user32, GetCursorPos, 1) {

@@ -33,6 +33,7 @@
 #include "recomp/startup_trace.h"
 #include "../../shims/vfs.h"
 #include "../../shims/shim.h"
+#include "../../shims/input/host_input.h"
 
 namespace shim {
 void post_message(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
@@ -413,6 +414,15 @@ bool SDLCALL lifecycle_watch(void*, SDL_Event* e) {
 }
 
 void translate(const SDL_Event& e) {
+    switch(e.type) {
+        case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
+        case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
+        case SDL_EVENT_WINDOW_FOCUS_GAINED: case SDL_EVENT_WINDOW_FOCUS_LOST:
+        case SDL_EVENT_WINDOW_RESIZED: case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WILL_ENTER_BACKGROUND: case SDL_EVENT_DID_ENTER_FOREGROUND:
+            shim::invalidate_host_input_snapshot();break;
+        default:break;
+    }
     platform::touch::event(e);
     switch (e.type) {
         case SDL_EVENT_QUIT:
