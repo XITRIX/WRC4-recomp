@@ -21,6 +21,21 @@ replaced by a PCM tap. It verifies data delivery, not physical speakers or the
 game's actual texture renderer. Decoded frame previews stay beneath ignored
 `build/video-tests`; do not include them in source archives or CI artifacts.
 
+Guest allocation counters verify bounded active frame storage throughout playback
+and complete frame-buffer release at teardown. After building, a longer local
+allocator lifecycle check reads the original second menu-background clip in place:
+
+```sh
+WRC4_VIDEO_STRESS_FRAMES=1000 build/video-tests/directshow_test \
+  'WRC 4/MOVIES/MENUBKG2.WMV' build/video-tests/directshow-menu2-stress.bmp
+```
+
+It plays 1,000 frames, performs three stop/seek/restart cycles, seeks to EOF,
+and restarts from completion, while checking stable live guest bytes and buffer
+addresses. The synthetic preferred allocator exercises the production graph's
+ownership contract; it does not substitute for auditing the game's own allocator
+or D3D9 staging lifetimes.
+
 The separate `wmv_decode_test.cpp` exercises the decoder through full EOF,
 conversion, PCM flush, seek, move and error cases. Both checks require the local
 original media and must not upload or copy it into the repository.

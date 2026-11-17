@@ -9,11 +9,13 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,13 +24,14 @@ uint8_t* recomp_mem;
 namespace {
 std::mutex memory_mutex,thunk_mutex;uint32_t next_memory=0x10000,next_thunk=0xfff00000;
 std::map<uint32_t,uint32_t> allocations;std::map<uint32_t,std::vector<uint32_t>> free_blocks;std::map<uint32_t,recomp_fn> thunks;
+uint64_t live_bytes=0,peak_bytes=0;unsigned live_large=0,peak_large=0;
 std::vector<std::thread> threads;std::atomic<uint64_t> pcm_bytes{0};
 recomp_fn lookup(uint32_t a){std::lock_guard lock(thunk_mutex);return thunks.at(a);}
 }
 namespace rt {
 recomp_fn lookup(uint32_t address){return ::lookup(address);}
-uint32_t heap_alloc(uint32_t size,bool zero){std::lock_guard lock(memory_mutex);size=(size+15)&~15u;uint32_t p;if(!free_blocks[size].empty()){p=free_blocks[size].back();free_blocks[size].pop_back();}else{p=next_memory;next_memory+=size;assert(next_memory<(60u<<20));}allocations[p]=size;if(zero)std::memset(host_ptr(p),0,size);return p;}
-void heap_free(uint32_t p){if(!p)return;std::lock_guard lock(memory_mutex);auto i=allocations.find(p);assert(i!=allocations.end());free_blocks[i->second].push_back(p);allocations.erase(i);}
+uint32_t heap_alloc(uint32_t size,bool zero){std::lock_guard lock(memory_mutex);size=(size+15)&~15u;uint32_t p;if(!free_blocks[size].empty()){p=free_blocks[size].back();free_blocks[size].pop_back();}else{p=next_memory;next_memory+=size;assert(next_memory<(60u<<20));}allocations[p]=size;live_bytes+=size;peak_bytes=std::max(peak_bytes,live_bytes);if(size>1048576)peak_large=std::max(peak_large,++live_large);if(zero)std::memset(host_ptr(p),0,size);return p;}
+void heap_free(uint32_t p){if(!p)return;std::lock_guard lock(memory_mutex);auto i=allocations.find(p);assert(i!=allocations.end());live_bytes-=i->second;if(i->second>1048576)--live_large;free_blocks[i->second].push_back(p);allocations.erase(i);}
 uint32_t alloc_thunk(recomp_fn fn){std::lock_guard lock(thunk_mutex);uint32_t a=next_thunk;next_thunk+=16;thunks[a]=fn;return a;}
 uint32_t invoke(X86*c,uint32_t fn,std::initializer_list<uint32_t> args,bool pops){const uint32_t old=c->esp;for(auto i=std::rbegin(args);i!=std::rend(args);++i)push32(c,*i);push32(c,0xdeadbeef);lookup(fn)(c);if(!pops)c->esp+=uint32_t(args.size()*4);assert(c->esp==old);return c->eax;}
 uint32_t start_thread(uint32_t entry,uint32_t parameter,uint32_t,bool,std::function<void(uint32_t)> exit){threads.emplace_back([=]{X86 c{};c.esp=63u<<20;const uint32_t value=invoke(&c,entry,{parameter},true);if(exit)exit(value);});return uint32_t(threads.size());}
@@ -62,6 +65,7 @@ std::atomic<unsigned> allocator_buffers{0},allocator_commits{0};bool allocator_r
 std::atomic<bool> running{false};std::mutex frames_mutex;std::condition_variable frames_ready;
 struct Frame {uint64_t hash;double pts;bool discontinuity;};std::vector<Frame> frames;
 unsigned width=0,height=0,stride=0;std::vector<uint8_t> first_pixels;unsigned cursor=0;
+std::set<uint32_t> sample_buffers;uint64_t warm_live_bytes=0;
 uint32_t query(X86*,const shim::Args&a){if(!a[2])return 0x80004003;wr32(a[2],mem_input);return 0;}
 uint32_t ref(X86*,const shim::Args&){return 1;}
 uint32_t success(X86*,const shim::Args&){return 0;}
@@ -85,7 +89,8 @@ uint32_t allocator_buffer(X86*c,const shim::Args&a){assert(allocator_ready);uint
  // Pooled allocators need not initialize these for the producer.
  assert(call(c,issued_sample,8,{0})==0&&call(c,issued_sample,10,{1})==0&&call(c,issued_sample,12,{0})==0);return hr;}
 uint32_t receive(X86*c,const shim::Args&a){assert(running&&allocator_ready&&a[1]==issued_sample);uint32_t scratch=rt::heap_alloc(32,true);assert(call(c,a[1],3,{scratch})==0);uint32_t buffer=rd32(scratch);assert(call(c,a[1],11,{})==stride*height);assert(call(c,a[1],5,{scratch+8,scratch+16})==0);assert(int64_t(rd64(scratch+16))>int64_t(rd64(scratch+8)));double pts=double(int64_t(rd64(scratch+8)))/10000000.0;bool discontinuity=call(c,a[1],15,{})==0;assert(call(c,a[1],7,{})==0&&call(c,a[1],9,{})==1);uint64_t hash=1469598103934665603ull;for(unsigned i=0;i<stride*height;i++)hash=(hash^rd8(buffer+i))*1099511628211ull;
-    {std::lock_guard lock(frames_mutex);if(frames.empty())first_pixels.assign(rt::host_ptr(buffer),rt::host_ptr(buffer)+stride*height);frames.push_back({hash,pts,discontinuity});frames_ready.notify_all();}rt::heap_free(scratch);return 0;}
+    {std::lock_guard lock(memory_mutex);if(!warm_live_bytes)warm_live_bytes=live_bytes;assert(live_bytes<=warm_live_bytes+4096);assert(live_large==1&&peak_large==1);}
+    {std::lock_guard lock(frames_mutex);sample_buffers.insert(buffer);assert(sample_buffers.size()<=2);if(frames.empty())first_pixels.assign(rt::host_ptr(buffer),rt::host_ptr(buffer)+stride*height);frames.push_back({hash,pts,discontinuity});frames_ready.notify_all();}rt::heap_free(scratch);return 0;}
 template<unsigned N,uint32_t(*F)(X86*,const shim::Args&)>void function(X86*c){const uint32_t value=F(c,shim::Args{c});c->eax=value;c->esp+=4+4*N;}
 uint32_t object(unsigned slots){uint32_t o=rt::heap_alloc(4,true),table=rt::heap_alloc(slots*4,true);wr32(o,table);return o;}
 void slot(uint32_t o,unsigned i,recomp_fn fn){wr32(rd32(o)+i*4,rt::alloc_thunk(fn));}
@@ -110,13 +115,21 @@ int main(int argc,char**argv){assert(argc==3);std::vector<uint8_t> memory(64u<<2
  guid(iid,0x36b73880,0xc2c8,0x11cf,{0x8b,0x46,0,0x80,0x5f,0x6c,0xef,0x60});assert(call(&c,graph,0,{iid,out})==0);uint32_t seeking=rd32(out);
  guid(iid,0x56a868b6,0x0ad4,0x11ce,tail);assert(call(&c,graph,0,{iid,out})==0);uint32_t events=rd32(out);
  assert(call(&c,seeking,10,{scratch})==0);int64_t duration=int64_t(rd64(scratch));assert(duration>10000000);
- assert(call(&c,control,7,{})==0);{std::unique_lock lock(frames_mutex);assert(frames_ready.wait_for(lock,std::chrono::seconds(4),[]{return frames.size()>=12;}));}assert(pcm_bytes>0);
+ const char* stress_env=std::getenv("WRC4_VIDEO_STRESS_FRAMES");const unsigned stress=stress_env?unsigned(std::strtoul(stress_env,nullptr,10)):0;
+ const unsigned target=stress?std::min(stress,std::max(12u,unsigned(double(duration)/10000000.0*25))):12;
+ assert(call(&c,control,7,{})==0);{std::unique_lock lock(frames_mutex);assert(frames_ready.wait_for(lock,std::chrono::seconds(10+target/20),[&]{return frames.size()>=target;}));}assert(pcm_bytes>0);
  size_t before;uint64_t first;{std::lock_guard lock(frames_mutex);before=frames.size();first=frames[0].hash;}
  wr64(scratch,0);assert(call(&c,seeking,14,{scratch,1,0,0})==0);
  {std::unique_lock lock(frames_mutex);assert(frames_ready.wait_for(lock,std::chrono::seconds(4),[&]{return std::any_of(frames.begin()+before,frames.end(),[&](const Frame&f){return f.discontinuity&&f.pts<.05&&f.hash==first;});}));}
  assert(call(&c,control,8,{})==0);assert(call(&c,control,10,{0,scratch})==0&&rd32(scratch)==1);assert(call(&c,control,7,{})==0);
+ if(stress)for(unsigned cycle=0;cycle<3;++cycle){size_t base;{std::lock_guard lock(frames_mutex);base=frames.size();}
+  assert(call(&c,control,9,{})==0);wr64(scratch,0);assert(call(&c,seeking,14,{scratch,1,0,0})==0);assert(call(&c,control,7,{})==0);
+  std::unique_lock lock(frames_mutex);assert(frames_ready.wait_for(lock,std::chrono::seconds(10),[&]{return frames.size()>=base+120;}));}
  wr64(scratch,uint64_t(duration-400000));assert(call(&c,seeking,14,{scratch,1,0,0})==0);
  bool complete=false;for(unsigned i=0;i<400&&!complete;i++){uint32_t result=call(&c,events,8,{scratch,scratch+4,scratch+8,0});if(result==0&&rd32(scratch)==1)complete=true;else std::this_thread::sleep_for(std::chrono::milliseconds(10));}assert(complete);
+ if(stress){size_t base;{std::lock_guard lock(frames_mutex);base=frames.size();}assert(call(&c,control,7,{})==0);
+  std::unique_lock lock(frames_mutex);assert(frames_ready.wait_for(lock,std::chrono::seconds(5),[&]{return frames.size()>=base+12;}));}
  call(&c,events,2,{});call(&c,seeking,2,{});call(&c,control,2,{});assert(call(&c,graph,2,{})==0);for(auto&t:threads)t.join();assert(allocator_commits==1&&allocator_buffers==frames.size()&&!allocator_ready);call(&c,inner_allocator,2,{});write_bitmap(argv[2]);
  std::printf("DirectShow real-media bridge passed: %zu renderer-allocated RGB samples, %llu decoded PCM bytes, explicit timestamps/flags, seek/rewind/discontinuity, pause/resume, EOS and teardown; frame %s\n",frames.size(),static_cast<unsigned long long>(pcm_bytes.load()),argv[2]);
+ {std::lock_guard lock(memory_mutex);assert(live_large==0);std::printf("Guest allocation bounds: %zu distinct frame buffers, peak large buffers %u, peak bytes %llu, final bytes %llu\n",sample_buffers.size(),peak_large,static_cast<unsigned long long>(peak_bytes),static_cast<unsigned long long>(live_bytes));}
 }
