@@ -663,3 +663,9 @@
 006376FF # atan2@00E70D90,fmod@00EEE3A0
 00637766 # atan2@00E70D90,fmod@00EEE3A0
 00CDDD71 # tanh@00EEE47A
+
+# Country and portrait pickers both observed this original property listener.
+# SetPropertyBehaviour@Widgets adjusted-this +0xE8 vtable 00ECA4AC slot1;
+# caller 0054DB6C dispatches one pointer argument, returning to 0054DB6E.
+# Normal prologue 00B69700, RET4 at 00B69736; direct callee 00B69670 is cached.
+00B69700

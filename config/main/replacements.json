@@ -2,6 +2,11 @@
   "schema_version": 1,
   "functions": [
     {
+      "start": "0x005BDF00",
+      "end": "0x005BDF97",
+      "reason": "Original CustomRiderMainMenuController::VirtualKeyboardController constructor, thiscall with five arguments and RET0x14. The host adapter scopes its incoming capacity argument to the two validated profile-name receiver methods (GFunctor vtable 0x00E59E60, callbacks 0x0071D740 and 0x00583740), retaining the original constructor and downstream parameter processing. Other text fields keep their authored capacities."
+    },
+    {
       "start": "0x00B7EE90",
       "end": "0x00B7EEC5",
       "reason": "Original InputDialogKeyboard event observer: primary RTTI vtable 0x00E81EF4 slot 6 receives FRM_NAV_EN and FRM_EXIT_end. Preserve the complete thiscall event(const char*) body and RET4 as _orig; observe only validated dialog instances after original event handling."

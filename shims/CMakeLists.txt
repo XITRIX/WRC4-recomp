@@ -12,6 +12,7 @@ add_library(wrc4_shims OBJECT
   launcher/display_config.cpp
   launcher/graphics_settings.cpp
   game/text_dialog.cpp
+  game/name_limits.cpp
   d3dx9/math.cpp
   vfs.cpp
   kernel32/sync.cpp

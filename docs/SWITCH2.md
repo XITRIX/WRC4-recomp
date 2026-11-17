@@ -81,3 +81,8 @@ runs the original Back/Escape action. Input stays captured until the controller
 buttons are released. This build requires device verification of those paths.
 The physical keyboard query cache also removes the per-key main-thread round
 trips that were implicated in the reported 2 FPS text field.
+
+The driver name and surname use a 31-UTF16-unit limit (32 including the original
+profile terminator), raised through their original controller constructor.
+The same capacity reaches the game validator and full-screen keyboard. This
+change needs longer-name/profile round-trip testing on hardware.

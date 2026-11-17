@@ -1,5 +1,39 @@
 # WRC4 port status
 
+Latest profile-setup feedback: the user confirms the full-screen Switch keyboard
+opens, but its original name limit is nine characters. They also report crashes
+in both the country and portrait pickers. The current crash log and two discovered
+entries identify the same original SetPropertyBehaviour listener, `00B69700`
+(return `0054DB6E`). Its normal body is now lifted: 26 instructions, zero
+unsupported. The bounded primary/adjusted vtable audit finds no other missing
+methods in that class. All older supplemental bodies remain identical.
+
+Driver name/surname storage is proven to hold 32 UTF16 units including NUL;
+the lossless input limit is 31. The new constructor wrapper passes capacity 32
+through the original controller argument, which the original dialog manager
+converts to a 31-unit limit for both the editor and native keyboard. It identifies
+only the two verified driver-name/surname receivers; other field policies are
+retained. No editor/profile buffer or original game file is patched. Synthetic
+production-wrapper tests verify receiver identity, five original arguments,
+RET14, caller memory and complete post-original CPU state.
+The selective graft now contains 400 main replacements across 125 copied chunks;
+only one new chunk is added, with its 299 other bodies byte-identical. All prior
+compiled replacement sources/headers, 536 base files and 563 supplemental bodies
+remain unchanged. Three text-dialog/name-capacity tests and incremental-graft
+regressions pass.
+The combined Switch 2 build and allowlisted 32-file package pass; the authored
+icon matches and public Borealis ROMFS remains 179,348 bytes. Replacement NRO:
+368,302,028 bytes, SHA-256
+`03563cb98ede936172c7c77779597e542cec1fff18707940a8816348da999b17`.
+The replacement is installed on Switch 2: all 32 application-package files were
+verified, including full remote NRO SHA-256 readback before activation. Game data
+was not rewritten, and no automatic console launch was performed. Deployment
+proof: `build/evidence/switch2-startup-crash/name-pickers-deploy-20261117T185838Z/`.
+Device picker and longer-name/save testing of the replacement remains pending.
+Evidence: `build/evidence/switch2-startup-crash/country-20261117T183848Z/`.
+Constructor-graft proof: `build/evidence/profile-name-capacity-20261117/`.
+Build/package proof: `build/evidence/name-pickers-20261117/`.
+
 Latest Switch 2 name-entry checkpoint: after the missing text-edit method was
 lifted, the user confirms the inline field opens without crashing, but no system
 keyboard appears and the field drops to roughly 2 FPS. Static tracing identifies
@@ -32,7 +66,8 @@ build compiles only two copied guest chunks and the changed host sources. All
 copied bodies remain exact. Main replacements are now 399 across 124 chunks.
 The new NRO SHA-256 is
 `f3aba07718911edb39b3e1bbdbcaa58ef090328da839f1370f1a929a409a1b74`.
-Device automatic keyboard, accept/cancel and field FPS tests are pending.
+The user subsequently confirms that the automatic full-screen keyboard appears.
+Accept/cancel, field FPS and save/reload checks remain pending.
 Evidence: `build/evidence/auto-keyboard-20261117/` and
 `build/evidence/text-dialog-hooks-20261117/`.
 
@@ -311,10 +346,10 @@ At the user's request, their installation was copied separately to their Switch 
 ## Current default lift
 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
-The current generated registry adds 562 supplemental functions (3,869 instructions),
-giving 152,336 combined function-table entries and 7,031,987 instructions in the
-module metadata. Selective relifting replaces 399 main-module function bodies
-across 124 copied chunks, plus 104 D3DX9 bodies across five copied chunks. Replacement instructions are recorded separately and
+The current generated registry adds 563 supplemental functions (3,895 instructions),
+giving 152,337 combined function-table entries and 7,032,013 instructions in the
+module metadata. Selective relifting replaces 400 main-module function bodies
+across 125 copied chunks, plus 104 D3DX9 bodies across five copied chunks. Replacement instructions are recorded separately and
 are not added again to the base/supplement discovery totals. Generated entries
 alone do not prove execution; none of these counts measures executed coverage.
 

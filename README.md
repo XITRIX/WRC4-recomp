@@ -9,8 +9,8 @@ Metal-backed D3D9 renderer. The excessive race-audio gain was traced to
 missing cue routing and corrected; the user confirms the restored volume is good.
 Conservative asynchronous pipeline compilation removes the reported long freezes
 in the tested cold Sweden race. Shorter frame-time tails remain under investigation.
-Pause camera settings and Gamma Correction also open. Switch 2 now creates the
-renderer and reaches the logo screens; menu/gameplay validation is pending.
+Pause camera settings and Gamma Correction also open. Switch 2 opens its native
+graphics screen, passes the logos and reaches profile setup; gameplay validation is pending.
 iOS and Switch 1 hardware remain unvalidated. See [status](docs/STATUS.md) for evidence and current blockers.
 
 The local game stays in `WRC 4/` and is ignored in full. All lifted code,
@@ -46,10 +46,10 @@ writes a combined source list and module registry under `generated/`.
 have conflicting preferred bases: the launcher is lifted at `0x20000000` and the
 runtime applies its HIGHLOW relocations to the original file in memory. The
 original files are never patched. D3DX9 is lifted at `0x30000000`. The current
-base lift contains 151,774 functions. The current generated registry adds 562
-supplemental functions (3,869 instructions), giving 152,336 combined function-table
-entries. Selective relifting replaces 399 main-module function bodies across
-124 copied chunks and 104 D3DX9 bodies across five copied chunks. Replacement instructions are not added again to the
+base lift contains 151,774 functions. The current generated registry adds 563
+supplemental functions (3,895 instructions), giving 152,337 combined function-table
+entries. Selective relifting replaces 400 main-module function bodies across
+125 copied chunks and 104 D3DX9 bodies across five copied chunks. Replacement instructions are not added again to the
 discovery totals; these counts include false entry points and do not measure
 executed coverage.
 
@@ -118,8 +118,8 @@ libounce/OunceVK SDK at `DEVKITPRO` and uses `tools/scripts/build_switch2.sh` /
 `switch2` preset. Copy user-owned game files separately to
 `sdmc:/switch/wrc4/WRC 4`. Switch builds include a Borealis graphics screen with
 resolution, VSync, anti-aliasing, Don't show on launch and Start. Holding Minus
-while opening the NRO shows it again. Switch 2 creates its renderer and reaches
-logo screens; menu/gameplay validation is still pending.
+while opening the NRO shows it again. Switch 2 passes its logo screens and reaches
+profile setup; gameplay validation is still pending.
 
 ## Verification
 

@@ -5,3 +5,4 @@
 00B7EE90 # thiscall event(const char*), RET4; FRM_NAV_EN / FRM_EXIT_end
 006D8390 # InputDialogKeyboard::update(float), RET4; deferred native keyboard
 006D81B0 # InputDialogKeyboard destructor, RET0; retire pending request
+005BDF00 # Profile VirtualKeyboardController ctor, RET0x14; validated name capacity argument
