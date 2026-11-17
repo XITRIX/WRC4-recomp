@@ -68,6 +68,7 @@ if new not in text:
         raise SystemExit('FAudio deployment patch does not match pinned source')
     p.write_text(text.replace(old, new, 1))
 PY
+python3 "$root/third_party/faudio/patch_fact_routing.py" "$source_dir"
 rmdir "$source_root/faudio-fetch.lock"
 trap - EXIT
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \

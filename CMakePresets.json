@@ -35,6 +35,17 @@
       }
     },
     {
+      "name": "macos-performance",
+      "inherits": "macos-arm64",
+      "binaryDir": "${sourceDir}/build/macos-arm64-release",
+      "cacheVariables": {
+        "WRC4_GENERATED_OPT_LEVEL": "2",
+        "WRC4_INLINE_GUEST_MEMORY": "ON",
+        "WRC4_TSO": "ON",
+        "WRC4_WATCH": "OFF"
+      }
+    },
+    {
       "name": "macos-tests",
       "inherits": "macos-arm64",
       "cacheVariables": {
@@ -115,6 +126,10 @@
     {
       "name": "macos-debug",
       "configurePreset": "macos-debug"
+    },
+    {
+      "name": "macos-performance",
+      "configurePreset": "macos-performance"
     },
     {
       "name": "macos-tests",

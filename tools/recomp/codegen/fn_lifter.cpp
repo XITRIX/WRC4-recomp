@@ -169,6 +169,7 @@ std::string FnLifter::rd(const ZydisDecodedOperand& op) {
         case ZYDIS_OPERAND_TYPE_REGISTER: {
             const ZydisRegisterClass cls = ZydisRegisterGetClass(op.reg.value);
             if (cls == ZYDIS_REGCLASS_XMM) return std::format("c->xmm[{}]", op.reg.value - ZYDIS_REGISTER_XMM0);
+            if (cls == ZYDIS_REGCLASS_MMX) return std::format("recomp_mmx_read(c, {})", op.reg.value - ZYDIS_REGISTER_MM0);
             return gpr(op.reg.value);
         }
         case ZYDIS_OPERAND_TYPE_MEMORY:
@@ -195,6 +196,8 @@ std::string FnLifter::wr(const ZydisDecodedOperand& op, const std::string& v) {
             const ZydisRegisterClass cls = ZydisRegisterGetClass(op.reg.value);
             if (cls == ZYDIS_REGCLASS_XMM)
                 return std::format("c->xmm[{}] = {};", op.reg.value - ZYDIS_REGISTER_XMM0, v);
+            if (cls == ZYDIS_REGCLASS_MMX)
+                return std::format("recomp_mmx_write(c, {}, {});", op.reg.value - ZYDIS_REGISTER_MM0, v);
             return set_gpr(op.reg.value, v);
         }
         case ZYDIS_OPERAND_TYPE_MEMORY:

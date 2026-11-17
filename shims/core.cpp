@@ -32,6 +32,10 @@ std::unordered_map<std::string, Export>& registry() {
     static std::unordered_map<std::string, Export> r;
     return r;
 }
+std::unordered_map<std::string, Export>& guest_overrides() {
+    static std::unordered_map<std::string, Export> r;
+    return r;
+}
 uint32_t g_next_thunk = rt::kThunkBase + 0x80000;
 
 std::string lower(std::string s) {
@@ -44,6 +48,27 @@ std::unordered_map<uint32_t, std::shared_ptr<KObject>> g_handles;
 uint32_t g_next_handle = 0x1000;
 
 }  // namespace
+
+namespace {
+uint32_t resolve_guest_override(const char* dll, const char* name, uint16_t) {
+    if (!name) return 0;
+    std::lock_guard lock(reg_mu());
+    auto it = guest_overrides().find(lower(dll) + "!" + name);
+    if (it == guest_overrides().end()) return 0;
+    auto& entry = it->second;
+    if (!entry.thunk) {
+        entry.thunk = g_next_thunk; g_next_thunk += 16;
+        rt::register_thunk(entry.thunk, entry.fn);
+    }
+    return entry.thunk;
+}
+}
+
+void register_guest_export_override(const char* dll, const char* name, ShimFn fn) {
+    std::lock_guard lock(reg_mu());
+    guest_overrides()[lower(dll) + "!" + name] = Export{fn};
+    rt::set_guest_export_resolver(resolve_guest_override);
+}
 
 void register_shim(const char* dll, const char* name, uint16_t ordinal, ShimFn fn) {
     std::lock_guard lk(reg_mu());

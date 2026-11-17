@@ -3,12 +3,12 @@
 Work in progress: static recompilation of the supplied Steam PC release of
 WRC 4 from x86 to portable C, using the DiRT 2 recompilation toolchain.
 The targets are **macOS ARM64, iOS ARM64, Nintendo Switch, and Switch 2**.
-The native ARM64 macOS build now reaches the **original main menu**, with a
-moving rally-video background through the Metal-backed D3D9 renderer. Normal
-scripted input advances startup and profile/tutorial prompts, and the game
-writes its private progression profile. A bounded 150-second run showed no
-fatal error, crash or reported stack imbalance. Stage gameplay,
-audible output, iOS and console hardware remain unvalidated.
+The native ARM64 macOS build renders at 1920×1080, opens the four main Options
+pages and drives actual Quick Stage races. Menu video plays through the
+Metal-backed D3D9 renderer. The excessive race-audio gain was traced to
+missing cue routing and corrected; listening validation, native pipeline
+compilation stalls and complete pause/replay settings checks remain open. iOS and console hardware remain
+unvalidated. See [status](docs/STATUS.md) for evidence and current blockers.
 
 The local game stays in `WRC 4/` and is ignored in full. All lifted code,
 analysis, caches and build output are also ignored. A pre-commit audit checks
@@ -43,10 +43,10 @@ writes a combined source list and module registry under `generated/`.
 have conflicting preferred bases: the launcher is lifted at `0x20000000` and the
 runtime applies its HIGHLOW relocations to the original file in memory. The
 original files are never patched. D3DX9 is lifted at `0x30000000`. The current
-base lift contains 151,774 functions. The current generated registry adds 541
-supplemental entries (2,434 instructions), giving 152,315 combined function-table
-entries. Selective relifting replaces 12 function bodies (2,984 instructions)
-across 11 copied chunks. Replacement instructions are not added again to the
+base lift contains 151,774 functions. The current generated registry adds 560
+supplemental functions (3,792 instructions), giving 152,334 combined function-table
+entries. Selective relifting replaces 396 main-module function bodies across
+124 copied chunks and 104 D3DX9 bodies across five copied chunks. Replacement instructions are not added again to the
 discovery totals; these counts include false entry points and do not measure
 executed coverage.
 
@@ -61,7 +61,7 @@ component tests. Actual startup initializes FACT and runs the original guest
 XAPO effects, including enabled processing on an independently attached audio
 thread. The original renderer now receives decoder frames through its preferred
 sample allocator, and menu video continues after EOF/seek/restart. Audible game
-output remains unvalidated.
+output now uses corrected cue routing; listening validation remains in progress.
 Unsupported execution stops with diagnostics.
 See [status](docs/STATUS.md) for the evidence and remaining work.
 
@@ -79,7 +79,7 @@ renderer paths are DXVK → MoltenVK → Metal on Apple, DXVK → NVK on Switch,
 and DXVK → OunceVK on Switch 2. Native macOS startup has created the real
 Metal-backed D3D9 device and rendered the original main menu with its animated
 background. iOS and both console paths still require device builds and hardware
-validation; no stage or performance result is claimed for macOS.
+validation. macOS driving is observed, but stable gameplay pacing is not yet established.
 
 For Apple, build dependencies after initializing the pinned submodules:
 
@@ -137,6 +137,9 @@ results and callers, or `--sample-after 5` to capture native thread stacks while
 the process is alive. Captures and logs remain ignored. The verified menu
 checkpoint is documented in [status](docs/STATUS.md); a loading frame or timeout
 alone is insufficient evidence for a new milestone.
+See [display configuration](docs/DISPLAY.md) for the private resolution settings,
+and [native testing](docs/TESTING.md) for optimized builds, live test input and
+frame-time measurements.
 
 The synthetic module tests run the real lifter and loader without game data.
 They cover IAT dispatch, exports, rebasing, module/TLS initialization and invalid

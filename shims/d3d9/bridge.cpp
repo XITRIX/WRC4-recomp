@@ -39,6 +39,7 @@
 #include "../shim.h"
 #include "recomp/sha256.h"
 #include "capture.h"
+#include "frame_timing.h"
 
 namespace shim {
 void* host_window(uint32_t hwnd);
@@ -212,7 +213,72 @@ struct Arg<D3DDEVICE_CREATION_PARAMETERS*> {
 
 void flush_shadows(uint32_t proxy);  // SYSTEMMEM shadows (defined with the lock code)
 void drop_shadows(uint32_t proxy);
-void on_release(uint32_t proxy) { drop_shadows(proxy); }
+bool surface_has_guest_lock(uint32_t proxy);
+
+// D3DX same-format upload fast path. No format conversion, filtering, palette
+// or alpha manipulation is performed here; other requests use the original DLL.
+// Upload straight from guest pixels into one reusable native SYSTEMMEM surface,
+// then UpdateSurface. This avoids the guest staging/readback round trip and the
+// failed render-target LockRect attempt in the generic D3DX path.
+struct SurfaceUploadTemp {
+    IDirect3DSurface9* surface=nullptr;IDirect3DDevice9* device=nullptr;
+    uint32_t width=0,height=0;
+};
+std::mutex g_surface_upload_mutex;
+std::map<uint32_t,SurfaceUploadTemp> g_surface_uploads;
+void drop_surface_upload(uint32_t proxy) {
+    std::lock_guard lock(g_surface_upload_mutex);auto it=g_surface_uploads.find(proxy);
+    if(it!=g_surface_uploads.end()){if(it->second.surface)it->second.surface->Release();g_surface_uploads.erase(it);}
+}
+bool upload_span(uint32_t p,uint64_t size) {
+    if(p<0x10000||uint64_t(p)+size>(uint64_t(1)<<32))return false;
+    for(uint64_t at=p,end=uint64_t(p)+size;at<end;){auto r=rt::vm_query(uint32_t(at));uint64_t next=uint64_t(r.base)+r.size;
+        if(r.free||!r.committed||next<=at)return false;at=std::min(next,end);}return true;
+}
+bool try_surface_upload(const Args&a,HRESULT& result) {
+    // Signed/negative pitches and special filter flags remain with the original
+    // implementation. Top-down DirectShow frames use ordinary positive pitch.
+    if(!a[0]||a[1]||!a[3]||a[4]!=uint32_t(D3DFMT_A8R8G8B8)||int32_t(a[5])<=0||a[6]||!a[7]||a[8]<1||a[8]>3||a[9])return false;
+    if(!upload_span(a[7],16)||(a[2]&&!upload_span(a[2],16))){result=D3DERR_INVALIDCALL;return true;}
+    auto* target=static_cast<IDirect3DSurface9*>(to_host(a[0]));if(!target)return false;
+    D3DSURFACE_DESC desc{};result=target->GetDesc(&desc);if(FAILED(result))return true;
+    if(desc.Format!=D3DFMT_A8R8G8B8||desc.Pool!=D3DPOOL_DEFAULT||desc.MultiSampleType!=D3DMULTISAMPLE_NONE||surface_has_guest_lock(a[0]))return false;
+    RECT src{},dst{0,0,LONG(desc.Width),LONG(desc.Height)};std::memcpy(&src,rt::host_ptr(a[7]),16);if(a[2])std::memcpy(&dst,rt::host_ptr(a[2]),16);
+    if(src.left<0||src.top<0||src.right<=src.left||src.bottom<=src.top||dst.left<0||dst.top<0||dst.right<=dst.left||dst.bottom<=dst.top||uint32_t(dst.right)>desc.Width||uint32_t(dst.bottom)>desc.Height)return false;
+    uint32_t width=uint32_t(src.right-src.left),height=uint32_t(src.bottom-src.top);
+    if(width!=uint32_t(dst.right-dst.left)||height!=uint32_t(dst.bottom-dst.top)||uint64_t(src.right)*4>a[5])return false;
+    uint64_t first=uint64_t(a[3])+uint64_t(src.top)*a[5]+uint64_t(src.left)*4;
+    uint64_t bytes=uint64_t(height-1)*a[5]+uint64_t(width)*4;
+    if(first>UINT32_MAX||!upload_span(uint32_t(first),bytes)){result=D3DERR_INVALIDCALL;return true;}
+    IDirect3DDevice9* device=nullptr;result=target->GetDevice(&device);if(FAILED(result)||!device){if(SUCCEEDED(result))result=D3DERR_INVALIDCALL;return true;}
+    struct DeviceRef {IDirect3DDevice9* value;~DeviceRef(){value->Release();}} owner{device};
+    std::lock_guard lock(g_surface_upload_mutex);auto& cached=g_surface_uploads[a[0]];
+    if(!cached.surface||cached.device!=device||cached.width!=width||cached.height!=height){
+        if(cached.surface)cached.surface->Release();cached={};
+        result=device->CreateOffscreenPlainSurface(width,height,desc.Format,D3DPOOL_SYSTEMMEM,&cached.surface,nullptr);
+        if(FAILED(result)||!cached.surface){if(SUCCEEDED(result))result=E_OUTOFMEMORY;g_surface_uploads.erase(a[0]);return true;}
+        cached.device=device;cached.width=width;cached.height=height;
+    }
+    D3DLOCKED_RECT pixels{};result=cached.surface->LockRect(&pixels,nullptr,0);if(FAILED(result))return true;
+    if(!pixels.pBits||pixels.Pitch<0||uint64_t(pixels.Pitch)<uint64_t(width)*4){cached.surface->UnlockRect();result=D3DERR_INVALIDCALL;return true;}
+    for(uint32_t y=0;y<height;++y)std::memcpy(static_cast<uint8_t*>(pixels.pBits)+size_t(y)*pixels.Pitch,rt::host_ptr(uint32_t(first)+y*a[5]),size_t(width)*4);
+    result=cached.surface->UnlockRect();if(FAILED(result))return true;
+    POINT point{dst.left,dst.top};result=device->UpdateSurface(cached.surface,nullptr,target,&point);
+    return true;
+}
+uint32_t surface_upload_or_original(X86*c,const Args&a) {
+    static const bool enabled=[](){const char* value=std::getenv("WRC4_D3DX_UPLOAD");return !value||value[0]!='0';}();
+    static const bool profile=std::getenv("WRC4_VIDEO_PROFILE")!=nullptr;
+    auto started=std::chrono::steady_clock::now();HRESULT result;bool fast=enabled&&try_surface_upload(a,result);
+    if(!fast){uint32_t module=rt::guest_module_handle("d3dx9_43.dll");if(!module)module=rt::guest_module_handle("d3dx9_42.dll");
+        uint32_t original=module?rt::guest_module_export(module,"D3DXLoadSurfaceFromMemory",0):0;
+        result=original?HRESULT(rt::invoke(c,original,{a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9]},true)):HRESULT(0x80004001u);
+    }
+    if(profile){static std::atomic<uint64_t> calls{0};uint64_t n=++calls;if(n<=4||n%120==0)rt::log("d3dx9: LoadSurfaceFromMemory %s fmt=%u pitch=%d filter=%X %.3fms -> %08X",fast?"native copy":"original",a[4],int32_t(a[5]),a[8],std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),uint32_t(result));}
+    return uint32_t(result);
+}
+// End D3DX same-format upload fast path.
+void on_release(uint32_t proxy) { drop_shadows(proxy);drop_surface_upload(proxy); }
 
 // Hand-written bridges (defined below the generated vtables).
 void d3d_create_device(X86* c);
@@ -1134,6 +1200,36 @@ void capture_back_buffer(IDirect3DDevice9* dev, uint32_t frame, const char* manu
     bb->Release();
 }
 
+// Test-only, on-demand backbuffer evidence. Replacing the request file with a
+// new integer captures one frame into private storage; the normal performance
+// run leaves this disabled and performs no readbacks.
+void requested_back_buffer(IDirect3DDevice9* dev, uint32_t frame) {
+    static const char* request = std::getenv("WRC4_SCREENSHOT_REQUEST_FILE");
+    if (!request || !dev) return;
+    static auto checked = std::chrono::steady_clock::time_point{};
+    static uint64_t previous = 0;
+    static bool consumed = false;
+    static bool seen_file = false;
+    static std::filesystem::file_time_type modified{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - checked < std::chrono::milliseconds(100)) return;
+    checked = now;
+    std::error_code stat_error;
+    const auto stamp = std::filesystem::last_write_time(request, stat_error);
+    if (stat_error || (seen_file && stamp == modified)) return;
+    modified = stamp; seen_file = true;
+    uint64_t sequence;
+    std::ifstream input(request);
+    if (!(input >> sequence) || (consumed && sequence == previous)) return;
+    previous = sequence; consumed = true;
+    const auto directory = vfs::data_dir() + "/screenshots";
+    const auto path = directory + "/requested_" + std::to_string(sequence) + ".bmp";
+    if (!vfs::writable_host_path(directory) || !vfs::writable_host_path(path)) return;
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if (!error && vfs::writable_host_path(path)) capture_back_buffer(dev, frame, path.c_str());
+}
+
 // Present(src, dst, hDestWindowOverride, dirty): the override window is ignored.
 std::string str_rect(uint32_t r) {
     char b[64];
@@ -1175,6 +1271,7 @@ void dev_present(X86* c) {
     if (self && g_manual_frame == frame + 1)
         capture_back_buffer(self, frame, (g_manual_dir + "/live.bmp").c_str());
     if (self) capture_back_buffer(self, frame);
+    requested_back_buffer(self, frame);
     if (frame == 1) rt::log("d3d9: first Present");
     static const bool log_present = std::getenv("WRC4_LOG_PRESENT") != nullptr;
     if (log_present) {
@@ -1209,9 +1306,12 @@ void dev_present(X86* c) {
 #ifdef WRC4_TOUCH_CONTROLLER
     if (self) platform::touch::present_d3d9(self);
 #endif
+    static PresentTiming timing;
+    const auto timing_token=timing.begin(a[0],rt::current_thread_id());
     const HRESULT hr = self ? self->Present(a.ptr<const RECT>(1), a.ptr<const RECT>(2), nullptr,
                                             a.ptr<const RGNDATA>(4))
                             : D3DERR_INVALIDCALL;
+    timing.end(timing_token,uint32_t(hr));
     c->eax = uint32_t(hr);
     c->esp += 4 * 6;
 }
@@ -1270,6 +1370,7 @@ struct Staging {
 };
 
 std::map<std::pair<uint32_t, uint32_t>, Staging> g_locks;  // (proxy, subresource) -> staging
+bool surface_has_guest_lock(uint32_t proxy) {std::lock_guard lock(g_mu);return g_locks.count({proxy,0})!=0;}
 
 // SYSTEMMEM resources keep persistent guest shadows for clients that retain
 // mapped storage as video buffers across unlocks. Each subresource returns the
@@ -1776,6 +1877,11 @@ STDCALL(d3d9, Direct3DCreate9, 1) {
     return proxy;
 }
 STDCALL(d3d9, D3DPERF_SetOptions, 1) { return 0; }
+STDCALL(d3dx9_42, D3DXLoadSurfaceFromMemory, 10) { return surface_upload_or_original(c,a); }
+static const bool g_d3dx_upload_override=[] {
+    shim::register_guest_export_override("d3dx9_43.dll","D3DXLoadSurfaceFromMemory",imp_d3dx9_42_D3DXLoadSurfaceFromMemory);
+    return true;
+}();
 
 namespace shim {
 // Host object behind a guest D3D9 proxy (used by the D3DX shims).

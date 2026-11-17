@@ -44,9 +44,16 @@ uint32_t thunk_for_import(uint32_t index);
 using ImportResolver = uint32_t (*)(const char* dll, const char* name, uint16_t ordinal);
 // Set before load_image; registered host exports take precedence over weak stubs.
 void set_import_resolver(ImportResolver resolver);
+// Explicit native implementations of public exports in otherwise lifted DLLs.
+// Set before load_image. The callback receives the canonical export name even
+// for ordinal imports; returning zero retains the original implementation.
+void set_guest_export_resolver(ImportResolver resolver);
 // All registered guest modules are mapped together; handles are their guest bases.
 uint32_t guest_module_handle(const std::string& name);
 uint32_t guest_module_export(uint32_t base, const char* name, uint16_t ordinal);
+// IAT/GetProcAddress lookup with explicitly registered public-export overrides.
+// guest_module_export above always returns the raw original for fallback calls.
+uint32_t resolve_guest_module_export(uint32_t base, const char* name, uint16_t ordinal);
 // Run DLL process-attach and TLS callbacks after creating the main guest thread.
 bool initialize_modules(X86* cpu, std::string& error);
 // DLL/TLS notifications for runtime-created guest threads (attach reason 2, detach 3).

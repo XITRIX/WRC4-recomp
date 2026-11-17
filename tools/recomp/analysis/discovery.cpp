@@ -22,6 +22,40 @@ struct Node {
 
 bool is_ja_like(ZydisMnemonic m) { return m == ZYDIS_MNEMONIC_JNBE || m == ZYDIS_MNEMONIC_JNB; }
 
+bool writes_register(const Insn& in, ZydisRegister reg) {
+    // Include hidden operands (PUSH/POP/MUL/string instructions) and partial
+    // aliases: writing AL/AH/AX invalidates an EAX range/constant.
+    for (int i = 0; i < in.ins.operand_count; ++i) {
+        const auto& op = in.op(i);
+        if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) &&
+            ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, op.reg.value) == reg) return true;
+    }
+    return false;
+}
+
+bool writes_memory(const Insn& in) {
+    for (int i = 0; i < in.ins.operand_count; ++i)
+        if (in.op(i).type == ZYDIS_OPERAND_TYPE_MEMORY && (in.op(i).actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) return true;
+    return false;
+}
+
+bool stack_local(const ZydisDecodedOperand& op) {
+    return op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.size == 32 && op.mem.base == ZYDIS_REGISTER_EBP &&
+        op.mem.index == ZYDIS_REGISTER_NONE && op.mem.disp.value < 0 && op.mem.disp.value >= -4096 &&
+        op.mem.segment != ZYDIS_REGISTER_FS && op.mem.segment != ZYDIS_REGISTER_GS;
+}
+
+std::optional<uint32_t> thin_callback(const PeImage& image, const Disasm& dis, uint32_t address) {
+    if ((address & 15) || !image.is_code(address) || !image.in_image(address, 16) ||
+        image.bytes_left(address) < 16 || image.read8(address) != 0xE9) return {};
+    for (uint32_t i = 5; i < 16; ++i) if (image.read8(address + i) != 0xCC) return {};
+    Insn instruction, destination;
+    if (!dis.decode(address, instruction) || instruction.ins.length != 5 || instruction.mnem() != ZYDIS_MNEMONIC_JMP) return {};
+    const auto target = instruction.branch_target();
+    if (!target || !image.is_code(*target) || !dis.decode(*target, destination)) return {};
+    return target;
+}
+
 }  // namespace
 
 Discovery::Discovery(const PeImage& img, const Disasm& dis, DiscoveryConfig cfg)
@@ -103,23 +137,28 @@ Function Discovery::build(uint32_t start) {
     std::set<uint32_t> leaders{start};
     std::deque<uint32_t> work{start};
     std::set<uint32_t> forced;  // jump-table targets: decode here even if also an entry point
-    struct Guard { ZydisRegister index; uint32_t bound; };
+    struct Guard { ZydisRegister index; uint32_t bound; int32_t stack_slot = 0; };
+    auto same_guard = [](const Guard& a, const Guard& b) {
+        return a.index == b.index && a.bound == b.bound && a.stack_slot == b.stack_slot;
+    };
     struct GuardTransfer { Guard input, output; uint32_t table = 0, bytes = 0; };
     std::map<uint32_t, Guard> guards;
     using Edge = std::pair<uint32_t, uint32_t>;
-    std::map<Edge, uint32_t> guard_edges; // proved conditional edge -> adjacent CMP
+    // Adjacent CMP, optionally preceded by a straight-line constant definition.
+    std::map<Edge, std::vector<uint32_t>> guard_edges;
     std::map<Edge, GuardTransfer> guard_transfers;
     std::set<uint32_t> guarded_tables;
     auto add_guard = [&](uint32_t target, Guard guard) {
         auto [it, inserted] = guards.emplace(target, guard);
-        if (!inserted && (it->second.index != guard.index || it->second.bound != guard.bound)) it->second.bound = 0;
+        if (!inserted && !same_guard(it->second, guard)) it->second.bound = 0;
     };
 
     while (!work.empty()) {
         uint32_t a = work.front();
         work.pop_front();
         // Recent instructions in this linear run, for jump-table bounds.
-        Insn hist[6];
+        constexpr int history_size = 16;
+        Insn hist[history_size];
         int nhist = 0;
         for (;;) {
             if (nodes.count(a)) {
@@ -146,16 +185,31 @@ Function Discovery::build(uint32_t start) {
             const uint32_t next = in.next();
             switch (classify(in)) {
                 case Flow::Normal: {
-                    // Carry a proved range through exact instruction-level no-ops.
-                    // Incoming edges are revalidated after decoding all cases.
-                    bool noop = in.mnem() == ZYDIS_MNEMONIC_NOP;
-                    if (in.mnem() == ZYDIS_MNEMONIC_LEA && in.nops() == 2 &&
-                        in.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && in.op(0).size == 32 &&
-                        in.op(1).type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                        in.op(1).mem.base == in.op(0).reg.value && in.op(1).mem.index == ZYDIS_REGISTER_NONE &&
-                        in.op(1).mem.disp.value == 0) noop = true;
-                    if (noop) if (auto guard = guards.find(a); guard != guards.end() && guard->second.bound) {
-                        add_guard(next, guard->second); guard_transfers.emplace(Edge{a, next}, GuardTransfer{guard->second, guard->second});
+                    if (!cfg_.only_entries) {
+                        const ZydisDecodedOperand* immediate = nullptr;
+                        if (in.mnem() == ZYDIS_MNEMONIC_MOV && in.nops() == 2 && in.op(0).size == 32 &&
+                            in.op(1).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) immediate = &in.op(1);
+                        if (in.mnem() == ZYDIS_MNEMONIC_PUSH && in.ins.operand_width == 32 && in.nops() == 1 &&
+                            in.op(0).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) immediate = &in.op(0);
+                        if (immediate && immediate->imm.value.u <= UINT32_MAX) {
+                            const uint32_t address = uint32_t(immediate->imm.value.u);
+                            if (!immediate_thin_callbacks_.count(address))
+                                if (auto target = thin_callback(img_, dis_, address)) immediate_thin_callbacks_.emplace(address, *target);
+                        }
+                    }
+                    bool transferred = false;
+                    // A private EBP-relative slot may be checked before loading
+                    // the dispatch register. Do not extend this to mutable
+                    // globals, arbitrary pointers, calls or intervening stores.
+                    if (in.mnem() == ZYDIS_MNEMONIC_MOV && in.nops() == 2 &&
+                        in.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && in.op(0).size == 32 && stack_local(in.op(1))) {
+                        if (auto guard = guards.find(a); guard != guards.end() && guard->second.bound &&
+                            guard->second.stack_slot == in.op(1).mem.disp.value) {
+                            const Guard output{in.op(0).reg.value, guard->second.bound};
+                            add_guard(next, output);
+                            guard_transfers.emplace(Edge{a, next}, GuardTransfer{guard->second, output});
+                            transferred = true;
+                        }
                     }
                     // Compressed switch: a proved small index selects a byte
                     // remapping table before indexing the code-pointer table.
@@ -163,7 +217,7 @@ Function Discovery::build(uint32_t start) {
                     if (in.mnem() == ZYDIS_MNEMONIC_MOVZX && in.nops() == 2 &&
                         in.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && in.op(0).size == 32 &&
                         in.op(1).type == ZYDIS_OPERAND_TYPE_MEMORY && in.op(1).size == 8) {
-                        if (auto guard = guards.find(a); guard != guards.end() && guard->second.bound) {
+                        if (auto guard = guards.find(a); guard != guards.end() && guard->second.bound && !guard->second.stack_slot) {
                             const auto input = guard->second;
                             const auto& memory = in.op(1).mem;
                             const bool indexed = (memory.base == input.index && memory.index == ZYDIS_REGISTER_NONE) ||
@@ -179,7 +233,21 @@ Function Discovery::build(uint32_t start) {
                                 const Guard output{in.op(0).reg.value, maximum + 1};
                                 add_guard(next, output);
                                 guard_transfers.emplace(Edge{a, next}, GuardTransfer{input, output, table, input.bound});
+                                transferred = true;
                             }
+                        }
+                    }
+                    // After the conditional has established a range, unrelated
+                    // register/stack/SSE operations may intervene. Check every
+                    // explicit and implicit write rather than a mnemonic list.
+                    if (!transferred) if (auto guard = guards.find(a); guard != guards.end() && guard->second.bound) {
+                        const bool identity = in.mnem() == ZYDIS_MNEMONIC_LEA && in.nops() == 2 &&
+                            in.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && in.op(0).size == 32 &&
+                            in.op(1).type == ZYDIS_OPERAND_TYPE_MEMORY && in.op(1).mem.base == in.op(0).reg.value &&
+                            in.op(1).mem.index == ZYDIS_REGISTER_NONE && in.op(1).mem.disp.value == 0;
+                        if ((!writes_register(in, guard->second.index) || identity) && (!guard->second.stack_slot || !writes_memory(in))) {
+                            add_guard(next, guard->second);
+                            guard_transfers.emplace(Edge{a, next}, GuardTransfer{guard->second, guard->second});
                         }
                     }
                     break;
@@ -211,16 +279,46 @@ Function Discovery::build(uint32_t start) {
                     if ((is_ja_like(in.mnem()) || in.mnem() == ZYDIS_MNEMONIC_JBE || in.mnem() == ZYDIS_MNEMONIC_JB) && nhist && in.branch_target()) {
                         const Insn& compare = hist[nhist - 1];
                         if (compare.mnem() == ZYDIS_MNEMONIC_CMP && compare.nops() == 2 &&
-                            compare.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && compare.op(0).size == 32 &&
-                            compare.op(1).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
-                            const uint64_t count = compare.op(1).imm.value.u + uint64_t(in.mnem() == ZYDIS_MNEMONIC_JNBE || in.mnem() == ZYDIS_MNEMONIC_JBE);
+                            ((compare.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && compare.op(0).size == 32) || stack_local(compare.op(0)))) {
+                            std::optional<uint32_t> constant;
+                            int definition = nhist - 1;
+                            if (compare.op(1).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) constant = uint32_t(compare.op(1).imm.value.u);
+                            else if (compare.op(1).type == ZYDIS_OPERAND_TYPE_REGISTER && compare.op(1).size == 32) {
+                                const ZydisRegister reg = compare.op(1).reg.value;
+                                for (int h = nhist - 2; h >= 0; --h) {
+                                    const Insn& previous = hist[h];
+                                    if (classify(previous) != Flow::Normal) break;
+                                    if (!writes_register(previous, reg)) continue;
+                                    if (previous.mnem() == ZYDIS_MNEMONIC_MOV && previous.nops() == 2 &&
+                                        previous.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && previous.op(0).reg.value == reg && previous.op(0).size == 32 &&
+                                        previous.op(1).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                                        constant = uint32_t(previous.op(1).imm.value.u); definition = h;
+                                    } else if (previous.mnem() == ZYDIS_MNEMONIC_POP && previous.nops() == 1 &&
+                                        previous.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && previous.op(0).reg.value == reg && previous.op(0).size == 32 && reg != ZYDIS_REGISTER_ESP) {
+                                        for (int k = h - 1; k >= 0; --k) {
+                                            const Insn& push = hist[k];
+                                            if (push.mnem() == ZYDIS_MNEMONIC_PUSH && push.ins.operand_width == 32 &&
+                                                push.nops() == 1 && push.op(0).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                                                constant = uint32_t(push.op(0).imm.value.u); definition = k; break;
+                                            }
+                                            if (classify(push) != Flow::Normal || writes_register(push, ZYDIS_REGISTER_ESP) || writes_memory(push)) break;
+                                        }
+                                    }
+                                    break; // Never look past a clobber of the bound register.
+                                }
+                            }
+                            const uint64_t count = constant ? uint64_t(*constant) + uint64_t(in.mnem() == ZYDIS_MNEMONIC_JNBE || in.mnem() == ZYDIS_MNEMONIC_JBE) : 0;
                             if (count && count <= 4096) {
                                 const uint32_t target = is_ja_like(in.mnem()) ? next : *in.branch_target();
-                                add_guard(target, {compare.op(0).reg.value, uint32_t(count)});
-                                guard_edges[{in.addr, target}] = compare.addr;
+                                Guard fact{compare.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER ? compare.op(0).reg.value : ZYDIS_REGISTER_EBP, uint32_t(count)};
+                                if (stack_local(compare.op(0))) fact.stack_slot = int32_t(compare.op(0).mem.disp.value);
+                                add_guard(target, fact);
+                                auto& chain = guard_edges[{in.addr, target}];
+                                for (int h = definition; h < nhist; ++h) chain.push_back(hist[h].addr);
                             }
                         }
                     }
+
                     if (auto t = in.branch_target()) {
                         n.succ.push_back(*t);
                         if (img_.is_code(*t) && !(*t != start && known_starts_.count(*t))) {
@@ -305,9 +403,9 @@ Function Discovery::build(uint32_t start) {
             }
             nodes[a] = std::move(n);
             if (nodes[a].term) break;
-            if (nhist == 6) {
-                std::move(hist + 1, hist + 6, hist);
-                nhist = 5;
+            if (nhist == history_size) {
+                std::move(hist + 1, hist + history_size, hist);
+                nhist = history_size - 1;
             }
             hist[nhist++] = in;
             a = next;
@@ -328,27 +426,31 @@ Function Discovery::build(uint32_t start) {
         std::set<uint32_t> visiting;
         std::set<std::pair<uint32_t, uint32_t>> byte_maps;
         std::function<bool(uint32_t, Guard)> prove = [&](uint32_t target, Guard expected) {
-            if (target == start || known_starts_.count(target) || !visiting.insert(target).second) return false;
+            if (target == start || known_starts_.count(target) || visiting.size() >= 64 || !visiting.insert(target).second) return false;
             const auto inputs = predecessors.find(target);
             bool valid = inputs != predecessors.end() && !inputs->second.empty();
             if (valid) for (auto source : inputs->second) {
                 const Edge edge{source, target};
                 if (const auto root = guard_edges.find(edge); root != guard_edges.end()) {
-                    const auto into_branch = predecessors.find(source);
                     const auto fact = guards.find(target);
-                    if (into_branch == predecessors.end() || into_branch->second.size() != 1 ||
-                        into_branch->second.front() != root->second || fact == guards.end() ||
-                        fact->second.index != expected.index || fact->second.bound != expected.bound) valid = false;
+                    const auto& chain = root->second;
+                    if (chain.empty() || fact == guards.end() || !same_guard(fact->second, expected)) valid = false;
+                    uint32_t next = source;
+                    for (auto previous = chain.rbegin(); valid && previous != chain.rend(); ++previous) {
+                        const auto incoming = predecessors.find(next);
+                        if (known_starts_.count(next) || incoming == predecessors.end() || incoming->second.size() != 1 || incoming->second.front() != *previous) valid = false;
+                        next = *previous;
+                    }
                 } else if (const auto transfer = guard_transfers.find(edge); transfer != guard_transfers.end()) {
                     const auto& fact = transfer->second;
-                    if (fact.output.index != expected.index || fact.output.bound != expected.bound || !prove(source, fact.input)) valid = false;
+                    if (!same_guard(fact.output, expected) || !prove(source, fact.input)) valid = false;
                     else if (fact.bytes) byte_maps.emplace(fact.table, fact.bytes);
                 } else valid = false;
                 if (!valid) break;
             }
             visiting.erase(target); return valid;
         };
-        const bool valid = range.bound && prove(dispatch, range);
+        const bool valid = range.bound && !range.stack_slot && prove(dispatch, range);
         if (!valid) {
             nodes.at(dispatch).kind = BlockEnd::IndirectJump;
             nodes.at(dispatch).succ.clear();
@@ -521,9 +623,13 @@ uint32_t Discovery::scan_gaps_for_functions() {
 void Discovery::run() {
     std::deque<uint32_t> queue;
     std::map<uint32_t, uint32_t> thin_callbacks;
+    std::set<uint32_t> authoritative_starts;
     known_starts_.insert(cfg_.external_entries.begin(), cfg_.external_entries.end());
     auto seed = [&](uint32_t a) {
-        if (img_.is_code(a) && known_starts_.insert(a).second) queue.push_back(a);
+        if (img_.is_code(a)) {
+            authoritative_starts.insert(a);
+            if (known_starts_.insert(a).second) queue.push_back(a);
+        }
     };
     if (!cfg_.only_entries) {
         seed(img_.entry_point());
@@ -571,15 +677,8 @@ void Discovery::run() {
                 const uint32_t reference = section.va + offset;
                 if (reference & 3) continue;
                 const uint32_t address = img_.read32(reference);
-                if ((address & 15) || thin_callbacks.count(address) || !img_.is_code(address) ||
-                    !img_.in_image(address, 16) || img_.bytes_left(address) < 16 || img_.read8(address) != 0xE9) continue;
-                bool padding = true;
-                for (uint32_t i = 5; i < 16; ++i) if (img_.read8(address + i) != 0xCC) { padding = false; break; }
-                if (!padding) continue;
-                Insn instruction, destination;
-                if (!dis_.decode(address, instruction) || instruction.ins.length != 5 || instruction.mnem() != ZYDIS_MNEMONIC_JMP) continue;
-                const auto target = instruction.branch_target();
-                if (target && img_.is_code(*target) && dis_.decode(*target, destination)) thin_callbacks.emplace(address, *target);
+                if (!thin_callbacks.count(address))
+                    if (auto target = thin_callback(img_, dis_, address)) thin_callbacks.emplace(address, *target);
             }
         }
     }
@@ -626,13 +725,17 @@ void Discovery::run() {
         }
     };
     auto thin_callback_pass = [&]() {
-        for (const auto& [address, target] : thin_callbacks) {
-            // Require a separately discovered destination. This avoids turning
-            // arbitrary readonly pointer-looking data into new deep analyses.
-            if (!known_starts_.count(target)) continue;
-            const auto before = known_starts_.size(); seed(address);
-            if (known_starts_.size() != before) ++seeds_thin_callbacks_;
-        }
+        auto add = [&](const auto& candidates) {
+            for (const auto& [address, target] : candidates) {
+                // Require a separately discovered destination. This avoids
+                // turning pointer-looking constants into new deep analyses.
+                if (!known_starts_.count(target)) continue;
+                const auto before = known_starts_.size(); seed(address);
+                if (known_starts_.size() != before) ++seeds_thin_callbacks_;
+            }
+        };
+        add(thin_callbacks);
+        add(immediate_thin_callbacks_);
     };
     auto rebuild_all = [&]() {
         compute_noreturn();
@@ -661,10 +764,12 @@ void Discovery::run() {
         seeds_gaps_ += g;
         if (!g) break;
     }
-    // Table data that was decoded as code before its table was found.
+    // Discard speculative code starts inside inferred table data. Config,
+    // entry/export/TLS and structurally proven thunk/callback entries outrank
+    // this inference: executable bytes can also be consumed as table data.
     for (auto it = funcs_.begin(); it != funcs_.end();) {
         const uint32_t a = it->first;
-        if (a >= text_lo_ && a < text_hi_ && cover_[a - text_lo_] == kTable) {
+        if (a >= text_lo_ && a < text_hi_ && cover_[a - text_lo_] == kTable && !authoritative_starts.count(a)) {
             known_starts_.erase(a);
             it = funcs_.erase(it);
         } else {

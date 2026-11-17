@@ -83,6 +83,7 @@ public:
 
     bool lift_base(LInsn& li);
     bool lift_sse(LInsn& li);
+    bool lift_mmx(LInsn& li);
     bool lift_x87(LInsn& li);
 
     const PeImage& img_;

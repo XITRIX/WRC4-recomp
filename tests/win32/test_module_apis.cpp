@@ -11,6 +11,8 @@ namespace {
 uint32_t teb;
 platform::Renderer selected_renderer=platform::Renderer::DX9;
 const RecompImageInfo engine={"",0x10000000,0x4000,0,0,0,0,0,0};
+const RecompExport engine_exports[]={{"NativeCandidate",7,0x10001010},{"Unchanged",8,0x10001020}};
+void native_candidate(X86* cpu){cpu->eax=rd32(cpu->esp+4)^0x12345678u;cpu->esp+=8;}
 const RecompImageInfo unicode={"",0x20000000,0x4000,0,0x20001000,0x20001004,0x20002000,0,0};
 uint32_t wide(const std::string& text) {
  const auto size=uint32_t(shim::to_utf16(text).size()+1);
@@ -26,7 +28,7 @@ extern "C" {
 const RecompImageInfo recomp_image_info={"",0x400000,0x4000,0,0,0,0,0,0};
 const RecompModule recomp_modules[]={
  {"WRC4.exe",&recomp_image_info,nullptr,0,nullptr,0,nullptr,0},
- {"Engine.dll",&engine,nullptr,0,nullptr,0,nullptr,0},
+ {"Engine.dll",&engine,nullptr,0,nullptr,0,engine_exports,2},
  {"engine-\xF0\x9F\x90\xBE.dll",&unicode,nullptr,0,nullptr,0,nullptr,0}};
 const uint32_t recomp_module_count=3;
 void recomp_resume_at(uint32_t) { std::abort(); }
@@ -42,6 +44,18 @@ int main() {
  assert(rt::mem_init());teb=rt::vm_alloc(0,0x1000,true);
  X86 cpu{};cpu.esp=rt::vm_alloc(0,0x10000,true)+0xF000;
  const uint32_t output=rt::heap_alloc(1024,true);
+ // A host shim alone cannot replace a lifted DLL. Only the named opt-in
+ // intercepts both named and ordinal GetProcAddress, retaining raw fallback.
+ shim::register_shim("Engine.dll","Unchanged",0,native_candidate);
+ assert(call(cpu,"GetProcAddress",{0x10000000,rt::guest_strdup("Unchanged")})==0x10001020);
+ shim::register_guest_export_override("ENGINE.DLL","NativeCandidate",native_candidate);
+ shim::register_guest_export_override("Engine.dll","Absent",native_candidate);
+ const auto native=call(cpu,"GetProcAddress",{0x10000000,rt::guest_strdup("NativeCandidate")});
+ assert(native&&rt::lookup(native)==native_candidate);
+ assert(call(cpu,"GetProcAddress",{0x10000000,7})==native);
+ assert(rt::guest_module_export(0x10000000,"NativeCandidate",0)==0x10001010);
+ const auto before=cpu.esp;assert(rt::invoke(&cpu,native,{0xaabbccddu},true)==(0xaabbccddu^0x12345678u));assert(cpu.esp==before);
+ assert(!call(cpu,"GetProcAddress",{0x10000000,rt::guest_strdup("Absent")}));
  assert(call(cpu,"GetModuleHandleW",{0})==0x400000);
  assert(call(cpu,"GetModuleHandleW",{wide("C:\\WRC4\\ENGINE.DLL")})==0x10000000);
  assert(call(cpu,"GetModuleHandleA",{rt::guest_strdup("engine")})==0x10000000);

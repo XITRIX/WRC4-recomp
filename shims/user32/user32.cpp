@@ -13,6 +13,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 
 #include "../../platform/platform.h"
 #include "../guest_printf.h"
@@ -57,6 +58,7 @@ std::array<bool,256> g_async_keys{};
 constexpr uint32_t kInvalidWindow = 1400, kInvalidMenu = 1401;
 uint32_t g_next_hwnd = 0x00010010, g_next_atom = 0xC000;
 uint32_t g_focus = 0;
+std::optional<bool> g_host_app_active;
 int g_cursor_count = 0;
 
 uint32_t queue_bits(uint32_t message) {
@@ -252,6 +254,43 @@ void post_message(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
     g_queue.push_back(Msg{hwnd, msg, wp, lp, thread});
     g_queue_changed[thread] |= queue_bits(msg);
     g_messages.notify_all();
+}
+
+uint32_t post_host_window_focus(void* host, bool focused, void* keyboard_focus) {
+    std::lock_guard lk(g_mu);
+    if (!host) return 0;
+    // Mobile platforms may share one physical window between guest HWNDs.
+    // Prefer its current active HWND, then its latest visible guest window.
+    uint32_t hwnd = 0;
+    const auto active = g_windows.find(g_focus);
+    if (active != g_windows.end() && active->second.host == host) hwnd = g_focus;
+    if (!hwnd) for (auto it = g_windows.rbegin(); it != g_windows.rend(); ++it)
+        if (it->second.host == host && it->second.visible) { hwnd = it->first; break; }
+    if (!hwnd) for (auto it = g_windows.rbegin(); it != g_windows.rend(); ++it)
+        if (it->second.host == host) { hwnd = it->first; break; }
+    if (!hwnd) return 0; // A delayed event for a destroyed SDL window.
+
+    auto enqueue = [&](uint32_t target, uint32_t message, uint32_t value) {
+        const uint32_t thread = g_windows.at(target).thread;
+        g_queue.push_back(Msg{target, message, value, 0, thread});
+        g_queue_changed[thread] |= queue_bits(message);
+    };
+    bool app_active = focused;
+    if (!app_active && keyboard_focus) for (const auto& [id, window] : g_windows)
+        if (window.host == keyboard_focus) { app_active = true; break; }
+    // WM_ACTIVATEAPP describes an application transition, not a transition
+    // between this application's helper and game windows. All of its top-level
+    // windows must receive it, including the game when a helper loses focus.
+    if (!g_host_app_active || *g_host_app_active != app_active) {
+        for (const auto& [id, window] : g_windows)
+            if (!window.parent) enqueue(id, WM_ACTIVATEAPP, app_active);
+        g_host_app_active = app_active;
+    }
+    if (focused) g_focus = hwnd;
+    else if (g_focus == hwnd) g_focus = 0;
+    enqueue(hwnd, WM_ACTIVATE, focused);
+    g_messages.notify_all();
+    return hwnd;
 }
 }  // namespace shim
 

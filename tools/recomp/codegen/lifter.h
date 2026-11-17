@@ -21,6 +21,12 @@ struct LiftOptions {
     // (declared in its own file only) and the host defines f_XXXXXXXX, which may
     // call it. funcs.h and every caller stay unchanged.
     std::set<uint32_t> hooks;
+    // Emit selected bodies from an otherwise complete Discovery. This does not
+    // introduce CFG boundaries or change the whole-program SEH analysis.
+    std::set<uint32_t> emit_entries;
+    // Existing native bodies available to selected output; preserve direct
+    // calls without emitting or rediscovering those bodies.
+    std::set<uint32_t> link_entries;
 };
 
 struct LiftStats {

@@ -8,6 +8,13 @@
 #include <thread>
 #include <iterator>
 
+// This isolated target does not link the filesystem shim. Diagnostics stay
+// disabled unless explicitly requested, and can write only this private tree.
+namespace vfs {
+std::string data_dir(){return (std::filesystem::current_path()/"private-audio-test").string();}
+bool writable_host_path(const std::string& path){return path.starts_with(data_dir()+"/");}
+}
+
 extern "C" {
 const RecompFnEntry recomp_fn_table[]={{0,nullptr}};const uint32_t recomp_fn_count=0;
 const RecompImport recomp_import_table[]={{0,nullptr,nullptr,0,nullptr}};const uint32_t recomp_import_count=0;
@@ -20,8 +27,8 @@ std::atomic<unsigned> callback_calls{0},buffer_ends{0},notification_calls{0};
 std::atomic<uint32_t> callback_teb{0};
 std::atomic<float> output_peak{0};
 std::vector<uint8_t> stream_bytes;
-void capture(FAudioEngineCallEXT render,FAudio* audio,float* output,void*){
- render(audio,output);uint32_t frames=0;FAudio_GetProcessingQuantum(audio,&frames,nullptr);
+void capture(FAudioEngineCallEXT render,FAudio* audio,float* output,void* diagnostic){
+ if(diagnostic)shim::audio::diagnostic_engine_output(render,audio,output,diagnostic);else render(audio,output);uint32_t frames=0;FAudio_GetProcessingQuantum(audio,&frames,nullptr);
  float peak=0;for(uint32_t i=0;i<frames*2;++i){assert(std::isfinite(output[i]));peak=std::max(peak,std::abs(output[i]));}
  float old=output_peak.load();while(peak>old&&!output_peak.compare_exchange_weak(old,peak)){}
 }
@@ -92,6 +99,7 @@ std::atomic<unsigned> xapo_processes{0},xapo_unlocks{0};
 std::atomic<uint32_t> xapo_teb{0};
 std::atomic<float> xapo_gain{0.5f};
 bool xapo_locked=false,nearest_format=false;
+std::array<uint32_t,5> parameter_words{};unsigned initialize20=0,set20=0;
 uint32_t xapo_base(uint32_t p){assert(p==test_xapo||p==test_xapo+8);return test_xapo;}
 void xapo_qi(X86* c){const shim::Args a{c};uint32_t base=xapo_base(a[0]);auto iid=shim::audio::guid(a[1]);
  uint32_t result=iid==shim::audio::iid_xapo27||iid==shim::audio::unknown?base:iid==shim::audio::iid_xapo_parameters27?base+8:0;
@@ -106,7 +114,7 @@ void xapo_format(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&rd16(a[1]
  if(nearest_format&&a[3]){uint32_t p=rt::heap_alloc(18);std::memcpy(rt::host_ptr(p),rt::host_ptr(a[2]),18);wr32(a[3],p);c->eax=0x88970001;}
  else c->eax=0;c->esp+=20;
 }
-void xapo_initialize(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&a[2]==4);xapo_gain=shim::audio::number(rd32(a[1]));c->eax=0;c->esp+=16;}
+void xapo_initialize(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&(a[2]==4||a[2]==20));if(a[2]==20){for(unsigned i=0;i<5;++i)assert(rd32(a[1]+i*4)==parameter_words[i]);++initialize20;}else xapo_gain=shim::audio::number(rd32(a[1]));c->eax=0;c->esp+=16;}
 void xapo_reset(X86* c){assert(rd32(c->esp+4)==test_xapo);c->esp+=8;}
 void xapo_lock(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&a[1]==1&&a[3]==1&&!xapo_locked);
  assert(rd16(rd32(a[2])+2)==2&&rd16(rd32(a[4])+2)==2&&rd32(a[2]+4)>0&&rd32(a[4]+4)>0);xapo_locked=true;c->eax=0;c->esp+=24;
@@ -119,13 +127,17 @@ void xapo_process(X86* c){const shim::Args a{c};assert(a[0]==test_xapo&&xapo_loc
  wr32(a[4]+4,rd32(a[2]+4));wr32(a[4]+8,frames);c->esp+=28;
 }
 void xapo_frames(X86* c){assert(rd32(c->esp+4)==test_xapo);c->eax=rd32(c->esp+8);c->esp+=12;}
-void xapo_set(X86* c){const shim::Args a{c};assert(a[0]==test_xapo+8&&a[2]==4);xapo_gain=shim::audio::number(rd32(a[1]));c->esp+=16;}
+void xapo_set(X86* c){const shim::Args a{c};assert(a[0]==test_xapo+8&&(a[2]==4||a[2]==20));if(a[2]==20){for(unsigned i=0;i<5;++i)assert(rd32(a[1]+i*4)==parameter_words[i]);++set20;}else xapo_gain=shim::audio::number(rd32(a[1]));c->esp+=16;}
 void xapo_get(X86* c){const shim::Args a{c};assert(a[0]==test_xapo+8&&a[2]==4);shim::audio::put_float(a[1],xapo_gain.load());c->esp+=16;}
 void xapo_check(uint32_t xa,uint32_t master,uint32_t out,uint32_t format){
  using namespace shim::audio;
  test_xapo=rt::heap_alloc(16,true);wr32(test_xapo,shim::make_vtable({xapo_qi,xapo_addref,xapo_release,xapo_properties,xapo_format,xapo_format,xapo_initialize,xapo_reset,xapo_lock,xapo_unlock,xapo_process,xapo_frames,xapo_frames}));
  wr32(test_xapo+4,1);wr32(test_xapo+8,shim::make_vtable({xapo_qi,xapo_addref,xapo_release,xapo_set,xapo_get}));wr32(test_xapo+12,0xCAFEF00D);
  bool parameters=false;FAPO* adapter=guest_effect(test_xapo,parameters);assert(adapter&&parameters&&rd32(test_xapo+4)==3);
+ parameter_words={fbits(-12.5f),fbits(1.5f),fbits(3.0f),0x80000000u,0x7FC12345u};const auto original_words=parameter_words;
+ for(unsigned i=0;i<6;++i){assert(adapter->Initialize(adapter,parameter_words.data(),20)==0);adapter->SetParameters(adapter,parameter_words.data(),20);}
+ assert(initialize20==6&&set20==6&&parameter_words==original_words); // logs never clamp/re-encode raw parameters
+ if(wrc4::audio_diag::enabled()){auto* effect=reinterpret_cast<GuestEffect*>(adapter);assert(effect->initialize_parameter_logs==6&&effect->set_parameter_logs==6);}
  FAPORegistrationProperties* props=nullptr;assert(adapter->GetRegistrationProperties(adapter,&props)==0&&props->Flags==0x1F);std::free(props);
  FAudioWaveFormatEx f{};f.wFormatTag=3;f.nChannels=2;f.nSamplesPerSec=48000;f.nAvgBytesPerSec=384000;f.nBlockAlign=8;f.wBitsPerSample=32;
  FAudioWaveFormatEx* supported=reinterpret_cast<FAudioWaveFormatEx*>(uintptr_t(1));
@@ -165,7 +177,7 @@ int main(int argc,char**argv){
  uint32_t xa=create(cls_xa,iid_xa),out=rt::heap_alloc(2048,true);
  assert(call(xa,5,{0,0xFFFFFFFF})==0);assert(call(xa,3,{out})==0&&rd32(out)>0);
  wr32(out+1068,0xDEADBEEF);assert(call(xa,4,{0,out})==0&&rd32(out+1068)==0xDEADBEEF);
- FAudio_SetEngineProcedureEXT(get(xa)->xa,capture,nullptr);
+ FAudio_SetEngineProcedureEXT(get(xa)->xa,capture,get(xa)->diagnostic.get());
  assert(call(xa,10,{out,2,48000,0,0,0})==0);uint32_t master=rd32(out);assert(master);
  wr32(out+12,0xDEADBEEF);assert(call(master,0,{out})==0&&rd32(out+4)==2&&rd32(out+8)==48000&&rd32(out+12)==0xDEADBEEF);
  const uint32_t callback_table=shim::make_vtable({callback1,callback0,callback0,callback1,end_callback,callback1,callback2});

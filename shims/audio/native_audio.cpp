@@ -2,6 +2,8 @@
 // Every native pointer stays in host state; only guest proxies cross the ABI.
 #include "native_audio.h"
 #include "../guest_com.h"
+#include "../vfs.h"
+#include "audio_diagnostics.h"
 #include <FAudio.h>
 #include <FACT.h>
 #include <FAudioFX.h>
@@ -21,6 +23,11 @@
 
 namespace shim::audio {
 namespace {
+namespace diag=wrc4::audio_diag;
+void diagnostic_engine_output(FAudioEngineCallEXT render,FAudio* audio,float* output,void* user){
+ auto* diagnostic=static_cast<diag::Mixer*>(user);auto begin=diag::Clock::now();render(audio,output);auto end=diag::Clock::now();
+ uint32_t frames=0,rate=0;FAudio_GetProcessingQuantum(audio,&frames,&rate);diagnostic->observe(output,frames,rate,begin,end);
+}
 constexpr uint32_t OK=0, INVALID=0x80070057u, POINTER=0x80004003u,
  NOINTERFACE=0x80004002u, NOTIMPL=0x80004001u, NOMEMORY=0x8007000Eu,
  NOAGG=0x80040110u, NOTINIT=0x8AC70002u, INVALIDDATA=0x8AC70007u;
@@ -83,6 +90,7 @@ struct Object {
  std::shared_ptr<FileIO> file;
  uint32_t notification_callback=0;uint64_t started_at=0;
  bool initialized=false;
+ std::shared_ptr<diag::Mixer> diagnostic;
  explicit Object(Type t):type(t){}
 };
 std::mutex objects_mutex;
@@ -91,7 +99,9 @@ std::shared_ptr<Object> get(uint32_t p){std::lock_guard lock(objects_mutex);auto
 std::shared_ptr<Object> get(uint32_t p,Type type){auto value=get(p);return value&&value->type==type?value:nullptr;}
 uint32_t execute(X86*,Type,unsigned,const Args&);
 template<Type T,unsigned Slot,unsigned N> void method(X86* cpu){
- const Args a{cpu};uint32_t result;const bool tracing=g_trace;
+ const Args a{cpu};uint32_t result;bool routing_trace=false;
+ if constexpr(T==Type::Cue&&(Slot==10||Slot==11)){static std::atomic<unsigned> diagnostic_calls{0};routing_trace=diag::enabled()&&diagnostic_calls.fetch_add(1)<32;}
+ const bool tracing=g_trace||routing_trace;
  const uint32_t caller=tracing?rd32(cpu->esp):0;
  std::string arguments;
  if(tracing){std::array<uint32_t,N+1> captured{};for(unsigned i=0;i<=N;++i)captured[i]=a[i];
@@ -230,10 +240,20 @@ uint32_t effect_callback(uint32_t guest,unsigned slot,std::initializer_list<uint
 }
 struct GuestEffect {
  FAPO native{};std::atomic<int32_t> refs{1};uint32_t xapo=0,parameters=0;
- struct Port {GuestMemory format,audio;uint32_t frames=0,align=0;};
+ struct Port {GuestMemory format,audio;uint32_t frames=0,align=0,channels=0,rate=0;bool floating=false;};
  std::vector<Port> input,output;GuestMemory input_descriptors,output_descriptors,parameter_data,parameter_result;
  bool locked=false;std::atomic<bool> first_process{true};
+ std::atomic<unsigned> initialize_parameter_logs{0},set_parameter_logs{0};
+ std::shared_ptr<diag::Probe> input_probe,output_probe;
+ void trace_parameters(const char* operation,const void* data,uint32_t bytes,std::atomic<unsigned>& calls){
+  if(!diag::enabled()||bytes!=20||!data||calls.fetch_add(1)>=4)return;
+  std::array<uint32_t,5> words{};std::memcpy(words.data(),data,20);
+  rt::log("audio XAPO %s object=%08X bytes=20 values=[%.9g,%.9g,%.9g,%.9g,%.9g] words=[%08X,%08X,%08X,%08X,%08X]",operation,xapo,
+   number(words[0]),number(words[1]),number(words[2]),number(words[3]),number(words[4]),words[0],words[1],words[2],words[3],words[4]);
+ }
  explicit GuestEffect(uint32_t p,uint32_t params):xapo(p),parameters(params),parameter_data(65536),parameter_result(65536){
+  input_probe=diag::make_probe("xapo-input",p);output_probe=diag::make_probe("xapo-output",p);
+  if(input_probe)rt::log("audio XAPO probe object=%08X vtable=%08X parameters=%08X",p,rd32(p),params);
   native.AddRef=[](void* p)->int32_t{return ++static_cast<GuestEffect*>(p)->refs;};
   native.Release=[](void* p)->int32_t{auto* self=static_cast<GuestEffect*>(p);int32_t n=--self->refs;if(!n)delete self;return n;};
   native.GetRegistrationProperties=[](void* p,FAPORegistrationProperties** out)->uint32_t{
@@ -251,6 +271,7 @@ struct GuestEffect {
   native.Initialize=[](void* p,const void* data,uint32_t bytes)->uint32_t{
    if(bytes>(16u<<20)||(!data&&bytes))return INVALID;try{auto* self=static_cast<GuestEffect*>(p);GuestMemory copy(bytes);
    if(bytes)std::memcpy(rt::host_ptr(copy.address),data,bytes);
+   self->trace_parameters("Initialize",data,bytes,self->initialize_parameter_logs);
    return effect_callback(self->xapo,6,{self->xapo,bytes?copy.address:0,bytes});}catch(const std::bad_alloc&){return NOMEMORY;}
   };
   native.Reset=[](void* p){auto* self=static_cast<GuestEffect*>(p);effect_callback(self->xapo,7,{self->xapo});};
@@ -264,6 +285,7 @@ struct GuestEffect {
   native.SetParameters=[](void* p,const void* data,uint32_t bytes){auto* self=static_cast<GuestEffect*>(p);
    if(!self->parameters||bytes>self->parameter_data.size||(!data&&bytes))rt::fatal("invalid guest XAPO SetParameters");
    if(bytes)std::memcpy(rt::host_ptr(self->parameter_data.address),data,bytes);
+   self->trace_parameters("SetParameters",data,bytes,self->set_parameter_logs);
    effect_callback(self->parameters,3,{self->parameters,self->parameter_data.address,bytes});
   };
   native.GetParameters=[](void* p,void* data,uint32_t bytes){auto* self=static_cast<GuestEffect*>(p);
@@ -295,7 +317,9 @@ struct GuestEffect {
   for(uint32_t i=0;i<n;++i){const auto* f=parameters[i].pFormat;
    if(!f||f->cbSize>4078||!f->nBlockAlign||f->nChannels<1||f->nChannels>64)return false;
    uint64_t capacity=uint64_t(parameters[i].MaxFrameCount)*f->nBlockAlign;total+=capacity;
-   if(total>(64u<<20))return false;Port port;port.format=format_copy(f);port.audio=GuestMemory(uint32_t(capacity));port.frames=parameters[i].MaxFrameCount;port.align=f->nBlockAlign;
+   if(total>(64u<<20))return false;Port port;port.format=format_copy(f);port.audio=GuestMemory(uint32_t(capacity));port.frames=parameters[i].MaxFrameCount;port.align=f->nBlockAlign;port.channels=f->nChannels;port.rate=f->nSamplesPerSec;
+   uint32_t subtype=0;if(f->cbSize>=22)std::memcpy(&subtype,reinterpret_cast<const uint8_t*>(f)+24,4);
+   port.floating=f->wBitsPerSample==32&&f->nBlockAlign==f->nChannels*4&&(f->wFormatTag==3||(f->wFormatTag==0xFFFE&&subtype==3));
    wr32(descriptions.address+i*8,port.format.address);wr32(descriptions.address+i*8+4,port.frames);ports.push_back(std::move(port));
   }return true;
  }
@@ -303,6 +327,7 @@ struct GuestEffect {
   if(locked)return OK; // IXAPO: subsequent locks leave the current configuration unchanged.
   std::vector<Port> inputs,outputs;GuestMemory in_lock,out_lock;
   if(!prepare_ports(ni,in,inputs,in_lock)||!prepare_ports(no,out,outputs,out_lock))return INVALID;
+  if(input_probe&&ni&&no)rt::log("audio XAPO format object=%08X input=%uch/%uHz/%ualign/%uframes output=%uch/%uHz/%ualign/%uframes",xapo,inputs[0].channels,inputs[0].rate,inputs[0].align,inputs[0].frames,outputs[0].channels,outputs[0].rate,outputs[0].align,outputs[0].frames);
   GuestMemory in_process(ni*12),out_process(no*12);
   uint32_t rc=effect_callback(xapo,8,{xapo,ni,ni?in_lock.address:0,no,no?out_lock.address:0});
   if(g_trace)rt::log("audio guest XAPO LockForProcess object=%08X input=%u output=%u = %08X",xapo,ni,no,rc);
@@ -312,6 +337,7 @@ struct GuestEffect {
  void process(uint32_t ni,const FAPOProcessBufferParameters* in,uint32_t no,FAPOProcessBufferParameters* out,int32_t enabled){
   if(!locked||ni!=input.size()||no!=output.size()||(ni&&!in)||(no&&!out))rt::fatal("guest XAPO Process without matching locked buffers");
   for(uint32_t i=0;i<ni;++i){const auto& port=input[i];if(in[i].ValidFrameCount>port.frames||!in[i].pBuffer||in[i].BufferFlags>FAPO_BUFFER_VALID)rt::fatal("invalid guest XAPO input buffer");
+   if(input_probe&&port.floating)input_probe->observe(static_cast<const float*>(in[i].pBuffer),size_t(in[i].ValidFrameCount)*port.channels,port.channels,port.rate,in[i].BufferFlags==FAPO_BUFFER_SILENT);
    uint32_t bytes=in[i].ValidFrameCount*port.align;
    if(in[i].BufferFlags==FAPO_BUFFER_SILENT)std::memset(rt::host_ptr(port.audio.address),0,bytes);
    else std::memcpy(rt::host_ptr(port.audio.address),in[i].pBuffer,bytes);
@@ -329,6 +355,7 @@ struct GuestEffect {
    uint32_t bytes=frames*output[i].align;
    if(flags==FAPO_BUFFER_SILENT)std::memset(out[i].pBuffer,0,bytes);else std::memcpy(out[i].pBuffer,rt::host_ptr(at),bytes);
    out[i].BufferFlags=static_cast<FAPOBufferFlags>(flags);out[i].ValidFrameCount=frames;
+   if(output_probe&&output[i].floating)output_probe->observe(static_cast<const float*>(out[i].pBuffer),size_t(frames)*output[i].channels,output[i].channels,output[i].rate,flags==FAPO_BUFFER_SILENT);
   }
  }
 };
@@ -386,6 +413,8 @@ uint32_t create_voice(const std::shared_ptr<Object>& engine,Type type,const Args
  if(!read_effects(fx,chain,effects,adapters,parameter_sizes))return fx&&!no_effects(fx)?NOTIMPL:INVALID;
  FAudioVoiceSends sends{};std::vector<FAudioSendDescriptor> descriptors;
  if(type==Type::Master){
+  if(engine->diagnostic){uint32_t channels=a[2];if(!channels){FAudioDeviceDetails details{};if(!FAudio_GetDeviceDetails(engine->xa,a[5],&details))channels=details.OutputFormat.Format.nChannels;}
+   if(chain.EffectCount)channels=chain.pEffectDescriptors[chain.EffectCount-1].OutputChannels;engine->diagnostic->configure(channels);}
   rc=FAudio_CreateMasteringVoice(engine->xa,reinterpret_cast<FAudioMasteringVoice**>(&value->voice),a[2],a[3],a[4],a[5],chain.EffectCount?&chain:nullptr);
  }else if(type==Type::Submix){
   if(!read_sends(a[6],sends,descriptors))return INVALID;
@@ -398,6 +427,11 @@ uint32_t create_voice(const std::shared_ptr<Object>& engine,Type type,const Args
  if(rc)return rc;value->effect_count=chain.EffectCount;value->effect_parameter_sizes=std::move(parameter_sizes);
  const uint32_t proxy=publish(value);
  if(!proxy){FAudioVoice_DestroyVoice(value->voice);return NOMEMORY;}
+ if(diag::enabled()){
+  FAudioVoiceDetails details{};FAudioVoice_GetVoiceDetails(value->voice,&details);
+  rt::log("audio voice probe type=%s object=%08X channels=%u rate=%u flags=%08X effects=%u",type_name(type),proxy,details.InputChannels,details.InputSampleRate,details.CreationFlags,chain.EffectCount);
+  if(type==Type::Source)rt::log("audio source format object=%08X tag=%u channels=%u rate=%u align=%u bits=%u maxRatio=%.9g",proxy,rd16(a[2]),rd16(a[2]+2),rd32(a[2]+4),rd16(a[2]+12),rd16(a[2]+14),number(a[4]));
+ }
  wr32(a[1],proxy);return OK;
 }
 uint32_t xa_method(const std::shared_ptr<Object>& o,unsigned slot,const Args&a){
@@ -722,9 +756,9 @@ uint32_t playable_method(const std::shared_ptr<Object>& o,unsigned slot,const Ar
   case 7:{if(!span(a[2],4))return POINTER;float value=0;uint32_t rc=FACTCue_GetVariable(o->cue,uint16_t(a[1]),&value);if(!rc)put_float(a[2],value);return rc;}
   case 9:return NOTIMPL; // Contains a variable-length nested property allocation.
   case 10:{FAudioVoiceSends sends{};std::vector<FAudioSendDescriptor> data;if(!read_sends(a[1],sends,data))return INVALID;return FACTCue_SetOutputVoices(o->cue,a[1]?&sends:nullptr);}
-  case 11:{auto voice=get(a[1]);uint64_t count=uint64_t(a[2])*a[3];if(!voice||!voice->voice||!count||a[2]>64||a[3]>64||!span(a[4],count*4))return INVALID;
+  case 11:{auto voice=get(a[1]);uint64_t count=uint64_t(a[2])*a[3];if((a[1]&&(!voice||!voice->voice))||!count||a[2]>64||a[3]>64||!span(a[4],count*4))return INVALID;
    std::vector<float> matrix(count);std::memcpy(matrix.data(),rt::host_ptr(a[4]),count*4);for(float v:matrix)if(!std::isfinite(v))return INVALID;
-   return FACTCue_SetOutputVoiceMatrix(o->cue,voice->voice,a[2],a[3],matrix.data());}
+   return FACTCue_SetOutputVoiceMatrix(o->cue,voice?voice->voice:nullptr,a[2],a[3],matrix.data());}
   default:return NOTIMPL;
  }}
  switch(slot){
@@ -791,6 +825,15 @@ bool create_instance(X86*,const Args&a,uint32_t& result){
   if(result)return true;
   uint32_t proxy=publish(object);
   if(!proxy){if(xa)FAudio_Release(object->xa);else if(reverb)object->effect->Release(object->effect);else FACTAudioEngine_Release(object->fact);result=NOMEMORY;return true;}
+  if(xa&&diag::enabled()){
+   try{
+   const auto directory=vfs::data_dir()+"/audio-diagnostics";std::error_code error;
+   if(vfs::writable_host_path(directory)){std::filesystem::create_directories(directory,error);
+    if(!error){object->diagnostic=std::make_shared<diag::Mixer>(proxy,directory,[](const std::string& path){return vfs::writable_host_path(path);});
+     FAudio_SetEngineProcedureEXT(object->xa,diagnostic_engine_output,object->diagnostic.get());rt::log("audio diagnostics enabled: private directory %s (raw float captures may be over-range; inspect levels before listening)",directory.c_str());}
+   }
+   }catch(const std::exception& e){FAudio_SetEngineProcedureEXT(object->xa,nullptr,nullptr);rt::log("audio diagnostics disabled: %s",e.what());object->diagnostic.reset();}
+  }
   wr32(a[4],proxy);result=OK;
  }catch(const std::bad_alloc&){result=NOMEMORY;}
  return true;

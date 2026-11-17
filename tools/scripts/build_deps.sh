@@ -24,6 +24,15 @@ OPENAL_VER=1.25.2
 OGG_VER=1.3.5
 VORBIS_VER=1.3.7
 FFMPEG_VER=7.1.1
+FAUDIO_ROUTING_REV=$(python3 - <<'PY'
+import hashlib
+from pathlib import Path
+h=hashlib.sha256()
+for name in ('third_party/faudio/FACT_routing.c','third_party/faudio/patch_fact_routing.py'):
+    h.update(Path(name).read_bytes())
+print(h.hexdigest()[:12])
+PY
+)
 
 fetch() {  # url dir [tar flags]
     [ -d "$SRC/$2" ] && return
@@ -115,13 +124,13 @@ for SDK in $SDKS; do
     }
 
     cmake_lib sdl3 "$SDL_SRC" -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF ${SWITCH_SDL_ARGS[@]+"${SWITCH_SDL_ARGS[@]}"}
-    if [ ! -f "$BLD/faudio-0c423758.done" ]; then
+    if [ ! -f "$BLD/faudio-0c423758-$FAUDIO_ROUTING_REV.done" ]; then
         echo "== FAudio/FACT ($SDK)"
         SDL3_DIR="$PREFIX/lib/cmake/SDL3" WRC4_FAUDIO_PREFIX="$PREFIX" \
             WRC4_FAUDIO_BUILD_DIR="$BLD/faudio" WRC4_JOBS="$JOBS" \
             "$ROOT/third_party/faudio/build_backend.sh" "$SDK" "${PLATFORM_ARGS[@]}" \
             > "$BLD/faudio.log" 2>&1
-        touch "$BLD/faudio-0c423758.done"
+        touch "$BLD/faudio-0c423758-$FAUDIO_ROUTING_REV.done"
     fi
     cmake_lib openal "$SRC/openal-soft-$OPENAL_VER" -DLIBTYPE=STATIC -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF \
         -DALSOFT_TESTS=OFF -DALSOFT_INSTALL_EXAMPLES=OFF -DALSOFT_INSTALL_UTILS=OFF \

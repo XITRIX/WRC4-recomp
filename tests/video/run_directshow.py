@@ -21,3 +21,4 @@ if not compiler:raise SystemExit('a C++20 compiler is required')
 subprocess.run([compiler,'-std=c++20','-O1','-pthread','-I',str(root/'runtime/include'),'-I',str(sdl/'include'),str(root/'shims/video/directshow.cpp'),str(root/'shims/video/wmv_decoder.cpp'),str(root/'tests/video/directshow_test.cpp'),*flags,'-o',str(output/'directshow_test')],check=True)
 for asset in ('MENUBKG','INTRO'):
     subprocess.run([str(output/'directshow_test'),str(root/f'WRC 4/MOVIES/{asset}.WMV'),str(output/f'directshow-{asset.lower()}.bmp')],check=True)
+subprocess.run([str(output/'directshow_test'),str(root/'WRC 4/MOVIES/MENUBKG.WMV'),str(output/'directshow-bottom-up.bmp')],env=dict(os.environ,WRC4_VIDEO_TEST_BOTTOM_UP='1'),check=True)

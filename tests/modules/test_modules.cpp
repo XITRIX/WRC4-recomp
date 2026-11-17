@@ -84,6 +84,13 @@ const RecompImport main_imports[] = {
 };
 const RecompImport a_imports[] = {{bases[1]+0x1400, "b.dll", "dependency", 0, nullptr}};
 void host_fn(X86*) {}
+uint32_t override_address=0;
+uint32_t guest_override(const char* dll,const char* name,uint16_t ordinal) {
+    if(std::string(dll)!="a.dll")return 0;
+    assert(name&&std::string(name)=="named"&&ordinal==7);
+    if(!override_address)override_address=rt::alloc_thunk(host_fn);
+    return override_address;
+}
 uint32_t host_resolver(const char* dll, const char* name, uint16_t) {
     assert(std::string(dll)=="host.dll" && std::string(name)=="native");
     return rt::alloc_thunk(host_fn);
@@ -156,6 +163,7 @@ int main(int argc,char** argv) {
     if(scenario=="overlap")images[2].image_base=bases[1];
     assert(rt::mem_init());
     rt::set_import_resolver(host_resolver);
+    if(scenario=="export-override")rt::set_guest_export_resolver(guest_override);
     std::string error;
     const bool loaded=rt::load_image((dir/"main.exe").string(),error);
     if(scenario=="hash" || scenario=="overlap" || scenario=="malformed") {
@@ -165,14 +173,20 @@ int main(int argc,char** argv) {
         assert(error.find(scenario=="hash"?"SHA-256":scenario=="overlap"?"overlapping":"section extent")!=std::string::npos);
     } else {
         assert(loaded && error.empty());
-        assert(rd32(bases[0]+0x1400)==bases[1]+0x1010);
-        assert(rd32(bases[0]+0x1404)==bases[1]+0x1010);
+        const auto imported=scenario=="export-override"?override_address:bases[1]+0x1010;
+        assert(imported&&rd32(bases[0]+0x1400)==imported);
+        assert(rd32(bases[0]+0x1404)==imported);
         assert(rt::lookup(rd32(bases[0]+0x1408))==host_fn);
         assert(rd32(bases[1]+0x1400)==bases[2]+0x1010);
         assert(rd32(bases[2]+0x1500)==bases[2]+0x1234);
         assert(rd32(bases[2]+0x1100)==bases[2]+0x1000);
         assert(rt::guest_module_handle("C:\\path\\A.DLL")==bases[1]);
         assert(rt::guest_module_export(bases[1],nullptr,7)==bases[1]+0x1010);
+        assert(rt::guest_module_export(bases[1],"named",0)==bases[1]+0x1010);
+        assert(rt::resolve_guest_module_export(bases[1],"named",0)==imported);
+        assert(rt::resolve_guest_module_export(bases[1],nullptr,7)==imported);
+        assert(rt::resolve_guest_module_export(bases[1],"absent",0)==0);
+        assert(rt::resolve_guest_module_export(bases[2],"dependency",0)==bases[2]+0x1010);
         X86* cpu=rt::create_main_thread();
         const uint32_t vec=rd32(cpu->fs_base+0x2C);
         for(uint32_t i=0;i<3;++i) {

@@ -9,3 +9,10 @@ target_include_directories(profile_tests PRIVATE ${ROOT}/shims)
 target_link_libraries(profile_tests PRIVATE recomp_runtime)
 target_compile_options(profile_tests PRIVATE -UNDEBUG)
 add_test(NAME profile_guest_abi COMMAND profile_tests)
+add_executable(display_config_tests test_display_config.cpp
+  ${ROOT}/shims/launcher/display_config.cpp ${ROOT}/shims/kernel32/profile.cpp
+  ${ROOT}/shims/core.cpp ${ROOT}/shims/vfs.cpp)
+target_include_directories(display_config_tests PRIVATE ${ROOT}/shims)
+target_link_libraries(display_config_tests PRIVATE recomp_runtime)
+target_compile_options(display_config_tests PRIVATE -UNDEBUG)
+add_test(NAME launcher_display_config COMMAND display_config_tests)

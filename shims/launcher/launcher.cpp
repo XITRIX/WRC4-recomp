@@ -15,9 +15,11 @@
 // Keep real DLL startup, config loading, validation, settings copy and return
 // value. Only select the export's existing path without the Windows modal UI.
 #include "recomp/x86.h"
+#include "display_config.h"
 
 extern "C" void f_2000E150_orig(X86* cpu);
 extern "C" void f_2000E150(X86* cpu) {
+    shim::launcher::initialize_display_config(cpu);
     const uint32_t argument = cpu->esp + 4;
     const uint32_t saved = rd32(argument);
     wr32(argument, 1);

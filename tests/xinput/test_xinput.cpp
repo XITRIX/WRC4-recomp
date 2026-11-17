@@ -7,9 +7,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <unistd.h>
 struct SDL_Gamepad { unsigned index; };
 namespace {
 uint32_t teb;
+Uint64 ticks = 123000000;
 X86 cpu{};
 std::array<SDL_Gamepad,4> devices={SDL_Gamepad{0},SDL_Gamepad{1},SDL_Gamepad{2},SDL_Gamepad{3}};
 std::array<bool,4> connected{};
@@ -51,7 +53,7 @@ void SDL_CloseGamepad(SDL_Gamepad*){++closes;}
 Sint16 SDL_GetGamepadAxis(SDL_Gamepad* p,SDL_GamepadAxis axis){assert(axis>=0&&axis<SDL_GAMEPAD_AXIS_COUNT);return axes[p->index][axis];}
 bool SDL_GetGamepadButton(SDL_Gamepad* p,SDL_GamepadButton button){assert(button>=0&&button<SDL_GAMEPAD_BUTTON_COUNT);return buttons[p->index][button];}
 const bool* SDL_GetKeyboardState(int* count){if(count)*count=SDL_SCANCODE_COUNT;return keys.data();}
-Uint64 SDL_GetTicksNS(){return 123000000;}
+Uint64 SDL_GetTicksNS(){return ticks;}
 Uint64 SDL_GetTicks(){return 123;}
 bool SDL_RumbleGamepad(SDL_Gamepad* p,Uint16 left,Uint16 right,Uint32 duration){rumble.push_back({p->index,left,right,duration});return true;}
 }
@@ -61,6 +63,9 @@ void log(const char*,...){}[[noreturn]]void fatal(const char*,...){std::abort();
 }
 int main(){
  unsetenv("WRC4_INPUT_SCRIPT");unsetenv("WRC4_INPUT_TRACE");
+ char command_path[]="/tmp/wrc4-xinput-command-XXXXXX";
+ int command_fd=mkstemp(command_path);assert(command_fd>=0);close(command_fd);
+ setenv("WRC4_INPUT_COMMAND_FILE",command_path,1);
  assert(rt::mem_init());teb=rt::vm_alloc(0,0x1000,true);cpu.esp=rt::vm_alloc(0,0x10000,true)+0xF000;
  const uint32_t state=output(16),cap=output(20),render=output(16),capture=output(16);
  // Exact Engine startup shape: just BOOL TRUE. Adjacent caller stack words
@@ -97,5 +102,17 @@ int main(){
  assert(ordinal(6,{4,render,capture})==1167);untouched(render,16);untouched(capture,16);
  assert(named("XInputGetDSoundAudioDeviceGuids",{0,render,0x1000})==87);untouched(render,16);untouched(capture,16);
  assert(ordinal(6,{0,render,capture})==50);for(unsigned i=0;i<16;++i)assert(!rd8(render+i)&&!rd8(capture+i));guards(render,16);guards(capture,16);
- std::puts("XInput 1.3 named/ordinal stdcall ABI, neutral state, rumble persistence and GUID output canaries passed");
+ // The live test channel uses normal GetState and cannot stick or replay a
+ // command when a file remains unchanged. No SDL/OS event injection is used.
+ connected.fill(false);buttons[0].fill(false);keys.fill(false);
+ auto command=[&](const char* text){FILE* f=std::fopen(command_path,"w");assert(f);std::fputs(text,f);std::fclose(f);ticks+=20000000;};
+ command("1 A 0.2");assert(ordinal(2,{0,state})==0&&rd16(state+4)==0x1000);guards(state,16);
+ ticks+=210000000;assert(ordinal(2,{0,state})==0&&!rd16(state+4));
+ command("1 A 0.2");assert(ordinal(2,{0,state})==0&&!rd16(state+4));
+ command("2 down+rt=0.5+lx=-1 0.1");assert(ordinal(2,{0,state})==0&&rd16(state+4)==2&&rd8(state+7)==127&&int16_t(rd16(state+8))==-32767);
+ ticks+=110000000;assert(ordinal(2,{0,state})==0&&!rd16(state+4)&&!rd8(state+7)&&!rd16(state+8));
+ command("3 A 999");assert(ordinal(2,{0,state})==0&&!rd16(state+4));
+ command("4 A nan");assert(ordinal(2,{0,state})==0&&!rd16(state+4));
+ unlink(command_path);
+ std::puts("XInput 1.3 ABI, state, rumble, output canaries and bounded live commands passed");
 }

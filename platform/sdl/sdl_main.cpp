@@ -1,4 +1,5 @@
 #include "virtual_controller.h"
+#include "display_modes.h"
 // Host entry point (SDL3). The main thread owns SDL: it pumps events and runs
 // window operations; the guest runs on its own thread with a large host stack,
 // since guest call depth nests host frames.
@@ -255,6 +256,7 @@ void set_game_paused(bool paused) {
 const std::vector<DisplayMode>& display_modes() {
     static const std::vector<DisplayMode> modes = [] {
         uint32_t w = 1920, h = 1080, hz = 60;
+        std::vector<DisplayMode> available;
 #if defined(SDL_PLATFORM_SWITCH)
         // Switch render scales use the handheld framebuffer as a stable base.
         // SDL's desktop mode can retain 1080p after docking; it must not turn
@@ -270,14 +272,20 @@ const std::vector<DisplayMode>& display_modes() {
                 h = uint32_t(m->h * density + 0.5f);
                 if (m->refresh_rate > 0) hz = uint32_t(m->refresh_rate + 0.5f);
             }
+            int count=0;
+            if(auto** modes=SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(),&count)){
+                for(int i=0;i<count;++i){
+                    const auto& mode=*modes[i];const float density=mode.pixel_density>0?mode.pixel_density:1;
+                    const uint32_t width=uint32_t(mode.w*density+0.5f),height=uint32_t(mode.h*density+0.5f);
+                    available.push_back({std::max(width,height),std::min(width,height),mode.refresh_rate>0?uint32_t(mode.refresh_rate+0.5f):60,0});
+                }
+                SDL_free(modes);
+            }
         });
 #endif
         if (h > w) std::swap(w, h);  // the game runs landscape
-        std::vector<DisplayMode> out;
-        for (const float s : {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f})
-            // Multiples of 8, so the game's half/quarter/eighth-size buffers stay whole.
-            out.push_back({(uint32_t(w * s) + 7) & ~7u, (uint32_t(h * s) + 7) & ~7u, hz, s});
-        rt::log("platform: render modes %ux%u x0.5 .. x2 at %u Hz", w, h, hz);
+        auto out=make_display_modes({w,h,hz,1},std::move(available));
+        rt::log("platform: %zu render modes, including 1280x720/1920x1080/2560x1440 at 60 Hz; desktop %ux%u at %u Hz",out.size(),w,h,hz);
         return out;
     }();
     return modes;
@@ -290,8 +298,9 @@ void display_size(int* width, int* height) {
 #else
     on_main([&] {
         const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-        *width = m ? m->w : 1920;
-        *height = m ? m->h : 1080;
+        const float density=m&&m->pixel_density>0?m->pixel_density:1;
+        *width = m ? int(m->w*density+0.5f) : 1920;
+        *height = m ? int(m->h*density+0.5f) : 1080;
     });
 #endif
 }
@@ -397,13 +406,20 @@ void translate(const SDL_Event& e) {
             shim::post_message(0, WM_CLOSE, 0, 0);
             break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
-            shim::post_message(0, WM_ACTIVATEAPP, 1, 0);
-            shim::post_message(0, WM_ACTIVATE, 1, 0);
+        case SDL_EVENT_WINDOW_FOCUS_LOST: {
+            SDL_Window* host = SDL_GetWindowFromID(e.window.windowID);
+            SDL_Window* keyboard = SDL_GetKeyboardFocus();
+            const bool gained = e.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+            const uint32_t hwnd = shim::post_host_window_focus(host, gained, keyboard);
+            static const bool log_focus = [] {
+                const char* value = std::getenv("WRC4_LOG_WINDOW_FOCUS");
+                return value && std::strcmp(value, "1") == 0;
+            }();
+            if (log_focus) rt::log("SDL focus %s: window=%u guest=%08X keyboard=%u",
+                gained ? "gained" : "lost", unsigned(e.window.windowID), hwnd,
+                keyboard ? unsigned(SDL_GetWindowID(keyboard)) : 0);
             break;
-        case SDL_EVENT_WINDOW_FOCUS_LOST:
-            shim::post_message(0, WM_ACTIVATE, 0, 0);
-            shim::post_message(0, WM_ACTIVATEAPP, 0, 0);
-            break;
+        }
         default:
             break;
     }

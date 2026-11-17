@@ -42,9 +42,31 @@ struct Decoder::Impl {
     AVChannelLayout audio_layout{};
     int audio_rate = 0, audio_format = -1;
     std::deque<Frame> ready;
+    size_t ready_bytes = 0;
     bool flushed = false, failed = false;
     int w = 0, h = 0;
     double seconds = 0;
+
+    // ASF packet interleaving and codec delay can put audio hundreds of ms
+    // ahead of video in decode order. A caller pacing that order would wait
+    // on future audio before it could even discover the overdue video.
+    // Keep one decoded head from each active track and merge by presentation
+    // timestamp. Bound lookahead when a track ends early or has a long gap;
+    // every frame is still returned, including the final codec/resampler tail.
+    bool needs_lookahead() const {
+        if (ready.empty()) return true;
+        if (ready_bytes >= 32u * 1024u * 1024u || ready.size() >= 128) return false;
+        bool have_video = !video.codec, have_audio = !audio.codec;
+        for (const auto& frame : ready) {
+            if (frame.kind == Frame::Video) have_video = true;
+            else have_audio = true;
+        }
+        return !have_video || !have_audio;
+    }
+    void enqueue(Frame frame) {
+        ready_bytes += frame.pixels.size() + frame.samples.size() * sizeof(float);
+        ready.push_back(std::move(frame));
+    }
 
     ~Impl() {
         avcodec_free_context(&video.codec);
@@ -88,7 +110,7 @@ struct Decoder::Impl {
         w = frame.width;
         h = frame.height;
         video.next_pts = frame.pts + frame.duration;
-        ready.push_back(std::move(frame));
+        enqueue(std::move(frame));
         return true;
     }
     bool configure_audio(std::string& error) {
@@ -129,7 +151,7 @@ struct Decoder::Impl {
         frame.samples.resize(size_t(count) * 2);
         frame.duration = double(count) / 48000;
         audio.next_pts = frame.pts + frame.duration;
-        ready.push_back(std::move(frame));
+        enqueue(std::move(frame));
         return true;
     }
     bool output_audio(std::string& error) {
@@ -225,7 +247,7 @@ bool Decoder::next(Frame& frame, std::string& error) {
     auto& state = *impl_;
     if (state.failed) return invalid(error, "decoder failed; reopen or seek before reading");
     try {
-        while (state.ready.empty() && !state.flushed) {
+        while (!state.flushed && state.needs_lookahead()) {
             const int rc = av_read_frame(state.format, state.packet);
             if (rc == AVERROR_EOF) {
                 state.flushed = true;
@@ -246,8 +268,11 @@ bool Decoder::next(Frame& frame, std::string& error) {
             }
         }
         if (state.ready.empty()) return false;
-        frame = std::move(state.ready.front());
-        state.ready.pop_front();
+        const auto first = std::min_element(state.ready.begin(), state.ready.end(),
+            [](const Frame& a, const Frame& b) { return a.pts < b.pts; });
+        state.ready_bytes -= first->pixels.size() + first->samples.size() * sizeof(float);
+        frame = std::move(*first);
+        state.ready.erase(first);
         return true;
     } catch (const std::bad_alloc&) {
         state.failed = true;
@@ -273,6 +298,7 @@ bool Decoder::seek(double seconds, std::string& error) {
     av_packet_unref(state.packet);
     av_frame_unref(state.raw);
     state.ready.clear();
+    state.ready_bytes = 0;
     state.video.next_pts = state.audio.next_pts = seconds;
     state.flushed = state.failed = false;
     // A keyframe seek can return earlier frames. Their original timestamps are

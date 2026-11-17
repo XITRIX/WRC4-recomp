@@ -622,3 +622,34 @@
 00B78380
 00BC97C0
 00BCC4A0
+
+# Aligned real callbacks following inline .text tables, independently referenced
+# from readonly .rdata. Old gap starts decoded preceding table bytes as code.
+007EC0B0 # refs 00E92CC8/00E92CD4; SEH prologue; 8-case switch 007EC113
+0096BBF0 # ref 00EAA844; PUSH ECX float-return helper; 4-case switch 0096BC03
+
+# Padded E9 callbacks installed by decoded MOV/PUSH immediate registrations.
+# Each is 16-aligned, targets an existing native body, and has eleven INT3s.
+# Native first-event loading observed 004BE2D0 through callback dispatch 0050112D.
+0040C420 # -> 00402D90; registration 0046C745/0046C760
+00480C70 # -> 00480AF0; registration 004A0BFA
+004BE1F0 # -> 004BDF00; registration 0052F188/0052F1C8/0052F208/0052F239
+004BE2D0 # -> 004BE060; registration 0052FEC8/0052FF02
+0053B770 # -> 00AE2630; registration 00537168/005371F9/0054C119/0054C1D6/0054C287/0054C319/0054C3BB/00551B49/00551BF4/00D07910/00D08DB0/00D08DC6/00D08E20/00D09270
+005B8D80 # -> 005ACB20; registration 00543668/0056ADD1
+0081BB70 # -> 008BD120; registration 0081EA9A/0081EB81
+0094DF30 # -> 00632C87; registration 0094DFED
+0094DF40 # -> 0062F6FF; registration 0094E004
+00ACD920 # -> 00AC21F0; registration 00ADA3C8
+00B889D0 # -> 00B88980; registration 00BCC725
+00B8E820 # -> 00B8E710; registration 00B939A4
+00E123B0 # -> 008FF320; registration 00DD3A10
+
+# CRT math descriptors passed by MOV EDX,descriptor/pure-JMP wrappers to
+# the original unary/binary bridges. Header16, arity1/2, 4^arity code slots;
+# FXAM/XLAT table00E6B2BC proves offsets0/4/8/12 and the binary4x4 index.
+# Native first-event loading observed the RET-only006376BC tanh continuation.
+006376BC # sinh@00EEE43A,tanh@00EEE47A
+006376FF # atan2@00E70D90,fmod@00EEE3A0
+00637766 # atan2@00E70D90,fmod@00EEE3A0
+00CDDD71 # tanh@00EEE47A

@@ -28,6 +28,8 @@ struct Args {
 
 using ShimFn = recomp_fn;
 void register_shim(const char* dll, const char* name, uint16_t ordinal, ShimFn fn);
+// Opt in one named public export, without preferring all host shims over a DLL.
+void register_guest_export_override(const char* dll, const char* name, ShimFn fn);
 using DataFactory = uint32_t (*)();
 void register_data_export(const char* dll, const char* name, DataFactory factory);
 // GetProcAddress support: returns a dispatchable guest address or 0.
@@ -89,6 +91,11 @@ enum : uint32_t {
 
 // Queues a window message (user32.cpp). hwnd 0 targets the main window.
 void post_message(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
+
+// Routes a physical host-window focus event to its guest HWND. keyboard_focus
+// is the host's current keyboard window (possibly another window of this app).
+// Unknown/destroyed host windows are ignored rather than targeting another HWND.
+uint32_t post_host_window_focus(void* host, bool focused, void* keyboard_focus);
 
 // Opens a file by Windows path (kernel32/file.cpp); CreateFile semantics.
 uint32_t open_file(const std::string& win, uint32_t access, uint32_t disposition);

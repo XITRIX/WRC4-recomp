@@ -9,6 +9,7 @@ add_library(wrc4_shims OBJECT
   msvcrt/msvcrt.cpp
   steam/offline.cpp
   launcher/launcher.cpp
+  launcher/display_config.cpp
   d3dx9/math.cpp
   vfs.cpp
   kernel32/sync.cpp

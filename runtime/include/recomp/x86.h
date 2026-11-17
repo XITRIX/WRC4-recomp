@@ -44,6 +44,12 @@ typedef struct X86 {
     XMM xmm[8];
     uint32_t mxcsr;
     void* host;        /* runtime thread data */
+    /* Exact physical x87/MMX backing when populated by MMX or an 80-bit load.
+     * st remains the 53-bit arithmetic cache. Snapshots also detect writes by
+     * older generated ST lvalues, preserving compatibility with cached lifts. */
+    uint64_t fp_sig[8], fp_snapshot[8];
+    uint16_t fp_exp[8];
+    uint8_t fp_raw_mask;
 } X86;
 
 typedef void (*recomp_fn)(X86*);
@@ -180,11 +186,32 @@ static inline uint32_t recomp_pack_flags(uint32_t cf, uint32_t pf, uint32_t af, 
 }
 
 /* ---- x87 ---- */
+#include "mmx.h"
 #define ST(i) (c->st[(c->ftop + (i)) & 7])
-static inline void fpush(X86* c, double v) { c->ftop = (c->ftop - 1) & 7; c->st[c->ftop] = v; }
-static inline double fpop(X86* c) { double v = c->st[c->ftop]; c->ftop = (c->ftop + 1) & 7; return v; }
+static inline void fset(X86* c, unsigned i, double v) {
+    unsigned p=(c->ftop+i)&7;c->fp_raw_mask&=(uint8_t)~(1u<<p);c->st[p]=v;
+    unsigned tag=v==0?1:!isfinite(v)?2:0;
+    c->ftag=(uint16_t)((c->ftag&~(3u<<(p*2)))|(tag<<(p*2)));
+}
+static inline void fpush(X86* c, double v) { c->ftop = (c->ftop - 1) & 7; fset(c,0,v); }
+static inline double fpop(X86* c) { double v = c->st[c->ftop]; c->ftag|=(uint16_t)(3u<<(c->ftop*2));c->ftop = (c->ftop + 1) & 7; return v; }
 double recomp_rdf80(uint32_t a);
 void recomp_wrf80(uint32_t a, double v);
+static inline void fcopy(X86*c,unsigned to,unsigned from){
+    unsigned d=(c->ftop+to)&7,s=(c->ftop+from)&7;double value=c->st[s];
+    if(recomp_fp_raw(c,s))recomp_fp_store_raw(c,d,c->fp_sig[s],c->fp_exp[s]);else fset(c,to,value);
+    c->ftag=(uint16_t)((c->ftag&~(3u<<(d*2)))|(((c->ftag>>(s*2))&3)<<(d*2)));
+}
+static inline void fpush_st(X86*c,unsigned i){c->ftop=(c->ftop-1)&7;fcopy(c,0,i+1);}
+static inline void fxch(X86*c,unsigned i){
+    unsigned a=c->ftop,b=(c->ftop+i)&7;double v=c->st[a];c->st[a]=c->st[b];c->st[b]=v;
+    uint64_t q=c->fp_sig[a];c->fp_sig[a]=c->fp_sig[b];c->fp_sig[b]=q;q=c->fp_snapshot[a];c->fp_snapshot[a]=c->fp_snapshot[b];c->fp_snapshot[b]=q;
+    uint16_t e=c->fp_exp[a];c->fp_exp[a]=c->fp_exp[b];c->fp_exp[b]=e;
+    unsigned ma=(c->fp_raw_mask>>a)&1,mb=(c->fp_raw_mask>>b)&1;c->fp_raw_mask=(uint8_t)((c->fp_raw_mask&~((1u<<a)|(1u<<b)))|(ma<<b)|(mb<<a));
+    unsigned ta=(c->ftag>>(a*2))&3,tb=(c->ftag>>(b*2))&3;c->ftag=(uint16_t)((c->ftag&~((3u<<(a*2))|(3u<<(b*2))))|(ta<<(b*2))|(tb<<(a*2)));
+}
+static inline void fpush80(X86*c,uint32_t a){c->ftop=(c->ftop-1)&7;recomp_fp_store_raw(c,c->ftop,rd64(a),rd16(a+8));c->ftag&=(uint16_t)~(3u<<(c->ftop*2));}
+static inline void fst80(X86*c,uint32_t a,unsigned i){unsigned p=(c->ftop+i)&7;if(recomp_fp_raw(c,p)){wr64(a,c->fp_sig[p]);wr16(a+8,c->fp_exp[p]);}else recomp_wrf80(a,c->st[p]);}
 /* Rounds per the x87 control word's RC field. */
 static inline double recomp_fround(X86* c, double v) {
     switch ((c->fcw >> 10) & 3) {
@@ -214,7 +241,7 @@ static inline void recomp_fprem(X86* c, int nearest) {
         r = fmod(x, y);
         if (r != r1) q -= 1; /* the nearest quotient rounded away from zero */
     }
-    ST(0) = r;
+    fset(c,0,r);
     c->fsw = (uint16_t)((c->fsw & ~0x4700) | ((q & 4) ? 0x100 : 0) | ((q & 1) ? 0x200 : 0) | ((q & 2) ? 0x4000 : 0));
 }
 static inline uint16_t fstsw(X86* c) { return (uint16_t)((c->fsw & ~0x3800) | ((c->ftop & 7) << 11)); }

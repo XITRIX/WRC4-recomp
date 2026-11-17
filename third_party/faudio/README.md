@@ -38,8 +38,34 @@ and builds static `libFAudio.a` plus headers/CMake metadata under ignored
 `switch`, and `switch2`, matching `tools/scripts/build_deps.sh`, which invokes
 it after the corresponding SDL3 build. Sources and build output remain under
 ignored `build/deps/`; the existing portability subset above is unchanged.
-The only upstream source edit makes CMake respect the caller-selected Apple
-deployment target rather than forcibly replacing it with macOS 10.9.
+The CMake edit respects the caller-selected Apple deployment target rather than
+forcibly replacing it with macOS 10.9. `patch_fact_routing.py` also replaces two
+success-only TODOs in the pinned FACT backend with `FACT_routing.c`:
+`FACTCue_SetOutputVoices` and `FACTCue_SetOutputVoiceMatrix`. The original TODOs
+are visible in the [pinned upstream source](https://github.com/FNA-XNA/FAudio/blob/0c423758079863fc3044ba26dd00fc89c41f469e/src/FACT.c#L2787).
+
+The implementation owns copies of cue sends and per-destination matrices, applies
+them to simple, active and upcoming waves, and preserves them for new loop and
+variation waves. It releases that storage when the cue is destroyed. A null send
+list restores the mastering voice; an empty list explicitly disconnects output.
+Changing sends invalidates prior per-destination matrices, following
+[XAudio's documented send behavior](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2voice-setoutputvoices).
+Already configured waves preserve live per-wave spatial matrix changes at Play;
+new/rerouted waves apply legacy spatial data before explicit destination matrices.
+Source channel validation uses actual post-effect voice output channels.
+Validation and local allocation failures precede wave updates; an unexpected
+downstream native failure is returned, with no promise of a cross-wave atomic
+transaction. Native format mismatches encountered on future variations fail
+before that wave starts. Existing FAudio/XACT limitations outside these two APIs
+remain; this is not a claim of complete Windows audio parity.
+
+The patch changes only ignored copies of the pinned public source, fails on
+unknown source seams, and is idempotent. The platform dependency build stamp
+includes its content hash so an old unpatched archive is rebuilt automatically.
+`python3 tests/project/test_faudio_patch.py --fetch -v` verifies these properties
+against the hash-checked public archive without SDL or an SDK. CI runs that check
+and the hardware-free diagnostics suite; full real-mixer routing checks require
+the static backend as described in `tests/native_audio/README.md`.
 
 For a static SDL3 package already installed locally:
 

@@ -290,7 +290,7 @@ STDCALL(kernel32, GetProcAddress, 2) {
     const Module* m = module_by_handle(a[0]);
     const bool by_ordinal = a[1] < 0x10000;
     const char* name = by_ordinal ? nullptr : a.str(1);
-    uint32_t r = rt::guest_module_export(a[0], name, uint16_t(a[1]));
+    uint32_t r = rt::resolve_guest_module_export(a[0], name, uint16_t(a[1]));
     if (!r && m) r = resolve_export(m->name, name, uint16_t(a[1]));
     if (!r) {
         // D3DX probes optional debug exports every frame. Keep the first

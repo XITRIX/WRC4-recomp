@@ -45,23 +45,30 @@ The installation is read-only, with a private overlay for allowed small settings
 asset writes and original-backed deletion are unsupported. Save-directory
 redirection must not redirect all settings, logs and temporary files.
 
-At the documented November 17 checkpoint, native macOS reaches the original main
-menu: Quick Stage, Rally Mode, Career, Multiplayer, My WRC and Options, with a
-moving rally-video background. `build/evidence/macos-main-menu.png` preserves the actual
-640×480 backbuffer capture. Normal scripted Confirm/Start input advances the
-startup/profile/tutorial prompts; a private 298,241-byte GameProgression file is
-written. The bounded 150-second run has no fatal/crash/stack-imbalance diagnostic.
-Audible output, stage gameplay, physical controller behavior and iOS/Switch
-hardware remain unvalidated. Treat
-`docs/STATUS.md` as an evidence checkpoint, and confirm the latest local log
-before repeating a blocker or claiming a new milestone. Change source/config,
+At the November 17 settings/race checkpoint, optimized native macOS renders
+1920×1080 and opens Game, Control, HUD and Audio Options with representative
+value edits. Actual Quick Stage driving is captured under
+`build/evidence/race-first-drive/`. The pinned FACT cue send/matrix stubs caused excessive gain by bypassing the
+game's processing buses; the tracked backend patch now routes them correctly.
+All seven original volume sliders are at two bars for testing. Fresh driving
+PCM has peak 0.5804, RMS 0.0984, no over-range/nonfinite samples. The user explicitly
+approved restoring speaker audio for a short listening test; subjective audio
+validation remains pending. Use both `SDL_AUDIO_DRIVER=dummy` and
+`SDL_AUDIODRIVER=dummy` for further unverified-gain diagnostics.
+Native pipeline compilation still causes long frame stalls. Clocks and the
+unchanged original engine timer track wall time; do not rescale them to hide
+presentation stalls. Real inactive-window throttling is intentional.
+
+Treat `docs/STATUS.md` as an evidence checkpoint, and confirm the latest local
+log before repeating a blocker or claiming a new milestone. Change source/config,
 then relift/rebuild as needed; do not patch generated guest C to skip failures.
 Use the supplemental/selective lift tooling for observed missing code while
 preserving guest register/flag semantics. Current metadata records the
-151,774-function base plus 541 supplemental entries (2,434 instructions), with
-12 replaced function bodies (2,984 instructions) across 11 copied chunks.
-Function-table counts are discovery metadata, not executed coverage. Stage
-execution may reveal further missing code despite successful menu startup.
+151,774-function base plus 560 supplemental functions (3,792 instructions),
+with 396 main-module bodies replaced across 124 copied chunks and 104 D3DX9
+bodies across five copied chunks. Function-table counts are discovery metadata,
+not executed coverage. Complete pause/replay settings, correct audio, stable
+frame pacing and Apple mobile/Switch hardware remain unvalidated.
 
 Verify named and ordinal API signatures against the actual guest ABI. In
 particular, xinput1_3 ordinal 5 is one-argument XInputEnable; ordinal 6 is the

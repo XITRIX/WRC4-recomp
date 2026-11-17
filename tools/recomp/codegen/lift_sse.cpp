@@ -16,16 +16,79 @@ int xr(const ZydisDecodedOperand& o) { return o.reg.value - ZYDIS_REGISTER_XMM0;
 
 }  // namespace
 
+bool FnLifter::lift_mmx(LInsn& li) {
+    const Insn& in=li.in;const auto m=in.mnem();const int n=in.nops();
+    if(m==ZYDIS_MNEMONIC_EMMS){line("recomp_emms(c);");return true;}
+    if(n<2)return false;
+    const auto& d=in.op(0);const auto& s=in.op(1);
+    const unsigned imm=n>2?unsigned(in.op(2).imm.value.u):0;
+    // Zydis identifies the genuinely narrower low-unpack memory source as
+    // m32. Use rd(size), never an unconditional m64/128 read.
+    auto binary=[&](const char* op){line("const uint64_t av = {}, bv = {};",rd(d),rd(s));line("recomp_mmx_touch(c);");raw(wr(d,std::format("recomp_mmx_binary(MMX_{}, av, bv)",op)));};
+    switch(m){
+    case ZYDIS_MNEMONIC_MOVD:case ZYDIS_MNEMONIC_MOVQ:case ZYDIS_MNEMONIC_MOVNTQ:
+        line("const uint64_t v = {};",rd(s));line("recomp_mmx_touch(c);");raw(wr(d,m==ZYDIS_MNEMONIC_MOVD?"(uint32_t)v":"v"));return true;
+#define MMX_BINARY(name) case ZYDIS_MNEMONIC_##name:binary(#name);return true
+    MMX_BINARY(PADDB);MMX_BINARY(PADDW);MMX_BINARY(PADDD);MMX_BINARY(PADDQ);
+    MMX_BINARY(PSUBB);MMX_BINARY(PSUBW);MMX_BINARY(PSUBD);MMX_BINARY(PSUBQ);
+    MMX_BINARY(PADDSB);MMX_BINARY(PADDSW);MMX_BINARY(PADDUSB);MMX_BINARY(PADDUSW);
+    MMX_BINARY(PSUBSB);MMX_BINARY(PSUBSW);MMX_BINARY(PSUBUSB);MMX_BINARY(PSUBUSW);
+    MMX_BINARY(PAND);MMX_BINARY(PANDN);MMX_BINARY(POR);MMX_BINARY(PXOR);
+    MMX_BINARY(PCMPEQB);MMX_BINARY(PCMPEQW);MMX_BINARY(PCMPEQD);
+    MMX_BINARY(PCMPGTB);MMX_BINARY(PCMPGTW);MMX_BINARY(PCMPGTD);
+    MMX_BINARY(PMULLW);MMX_BINARY(PMULHW);MMX_BINARY(PMULHUW);MMX_BINARY(PMADDWD);MMX_BINARY(PMULUDQ);
+    MMX_BINARY(PAVGB);MMX_BINARY(PAVGW);MMX_BINARY(PMINUB);MMX_BINARY(PMAXUB);MMX_BINARY(PMINSW);MMX_BINARY(PMAXSW);MMX_BINARY(PSADBW);
+    MMX_BINARY(PACKSSWB);MMX_BINARY(PACKUSWB);MMX_BINARY(PACKSSDW);
+    MMX_BINARY(PUNPCKLBW);MMX_BINARY(PUNPCKHBW);MMX_BINARY(PUNPCKLWD);MMX_BINARY(PUNPCKHWD);MMX_BINARY(PUNPCKLDQ);MMX_BINARY(PUNPCKHDQ);
+    MMX_BINARY(PSLLW);MMX_BINARY(PSLLD);MMX_BINARY(PSLLQ);MMX_BINARY(PSRLW);MMX_BINARY(PSRLD);MMX_BINARY(PSRLQ);MMX_BINARY(PSRAW);MMX_BINARY(PSRAD);
+#undef MMX_BINARY
+    case ZYDIS_MNEMONIC_PSHUFW:
+        line("const MMX s = {{ .q = {} }}; MMX r;",rd(s));
+        for(int k=0;k<4;k++)line("r.w[{}] = s.w[{}];",k,(imm>>(k*2))&3);
+        raw(wr(d,"r.q"));return true;
+    case ZYDIS_MNEMONIC_PMOVMSKB:
+        line("const MMX s = {{ .q = {} }}; uint32_t r = 0;",rd(s));line("recomp_mmx_touch(c);");
+        line("for (int k=0;k<8;k++) r |= (uint32_t)(s.b[k]>>7)<<k;");raw(wr(d,"r"));return true;
+    case ZYDIS_MNEMONIC_PEXTRW:
+        line("const MMX s = {{ .q = {} }};",rd(s));line("recomp_mmx_touch(c);");raw(wr(d,std::format("s.w[{}]",imm&3)));return true;
+    case ZYDIS_MNEMONIC_PINSRW:
+        line("MMX r = {{ .q = {} }}; const uint16_t v = (uint16_t){};",rd(d),rd(s));line("r.w[{}] = v;",imm&3);raw(wr(d,"r.q"));return true;
+    case ZYDIS_MNEMONIC_CVTPI2PS:case ZYDIS_MNEMONIC_CVTPI2PD:
+        line("const MMX s = {{ .q = {} }};",rd(s));line("recomp_mmx_touch(c);");
+        if(m==ZYDIS_MNEMONIC_CVTPI2PS)line("c->xmm[{0}].f[0]=(float)s.i[0]; c->xmm[{0}].f[1]=(float)s.i[1];",xr(d));
+        else line("c->xmm[{}] = (XMM){{ .d = {{ (double)s.i[0], (double)s.i[1] }} }};",xr(d));return true;
+    case ZYDIS_MNEMONIC_CVTPS2PI:case ZYDIS_MNEMONIC_CVTTPS2PI:case ZYDIS_MNEMONIC_CVTPD2PI:case ZYDIS_MNEMONIC_CVTTPD2PI: {
+        bool dbl=m==ZYDIS_MNEMONIC_CVTPD2PI||m==ZYDIS_MNEMONIC_CVTTPD2PI;
+        bool trunc=m==ZYDIS_MNEMONIC_CVTTPS2PI||m==ZYDIS_MNEMONIC_CVTTPD2PI;
+        line("MMX r;");
+        for(int k=0;k<2;k++){
+            auto value=is_xmm(s)?std::format("c->xmm[{}].{}[{}]",xr(s),dbl?"d":"f",k):std::format("{}((uint32_t)({}+{}u))",dbl?"rdf64":"rdf32",ea(s),k*(dbl?8:4));
+            line("r.i[{}] = {}{});",k,trunc?"cvt_f2i32(":"cvt_round_i32(c, ",value);
+        }
+        raw(wr(d,"r.q"));return true;
+    }
+    case ZYDIS_MNEMONIC_MOVQ2DQ:
+        line("const uint64_t v = {};",rd(s));line("recomp_mmx_touch(c);");line("c->xmm[{}] = (XMM){{ .q = {{ v, 0 }} }};",xr(d));return true;
+    case ZYDIS_MNEMONIC_MOVDQ2Q:
+        raw(wr(d,std::format("c->xmm[{}].q[0]",xr(s))));return true;
+    case ZYDIS_MNEMONIC_MASKMOVQ:
+        line("const MMX value = {{ .q = {} }}, mask = {{ .q = {} }};",rd(d),rd(s));line("recomp_mmx_touch(c);");
+        line("for (int k=0;k<8;k++) if(mask.b[k]&128) wr8(c->edi+k,value.b[k]);");return true;
+    default:return false;
+    }
+}
+
 bool FnLifter::lift_sse(LInsn& li) {
     const Insn& in = li.in;
     const ZydisMnemonic m = in.mnem();
     const int n = in.nops();
     if (n < 1) {
-        if (m == ZYDIS_MNEMONIC_EMMS) return true;
+        if (m == ZYDIS_MNEMONIC_EMMS) return lift_mmx(li);
         return false;
     }
     for (int i = 0; i < n; ++i)
-        if (is_mmx(in.op(i))) return false;  // MMX is not used by the game; treat as unimplemented
+        if (is_mmx(in.op(i))) return lift_mmx(li);
+    if(m==ZYDIS_MNEMONIC_CVTPI2PS||m==ZYDIS_MNEMONIC_CVTPI2PD)return lift_mmx(li);
     const uint32_t need = li.live_out & li.writes;
     const ZydisDecodedOperand& o0 = in.op(0);
     const ZydisDecodedOperand* o1 = n > 1 ? &in.op(1) : nullptr;

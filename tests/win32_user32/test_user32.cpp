@@ -242,8 +242,47 @@ int main(){
  assert(!call(cpu,"UnregisterClassW",{cls,0x400000}));assert(shim::last_error()==1412);
  assert(call(cpu,"SystemParametersInfoA",{6,4,0,2}));
  assert(call(cpu,"PeekMessageW",{buffer,hwnd,0x1A,0x1A,1}));assert(rd32(buffer+8)==6);
- assert(call(cpu,"DestroyWindow",{hwnd}));assert(host_destroyed==1 && !call(cpu,"IsWindow",{hwnd}));
- deny_creation=true;assert(!call(cpu,"CreateWindowExW",{0,cls,title,0,0,0,800,600,0,0,0x400000,0}));assert(host_destroyed==2);
+ // SDL reports a specific physical window. A helper's delayed focus loss must
+ // never be redirected to the currently focused game HWND. Application focus
+ // remains active across an internal window transfer, but real external focus
+ // loss must notify the game even when the helper held the keyboard.
+ const auto main_host=fake_window;
+ fake_window=reinterpret_cast<SDL_Window*>(0x5678);
+ const auto helper_host=fake_window;
+ const uint32_t helper=call(cpu,"CreateWindowExW",{0,cls,title,0,0,0,100,100,0,0,0x400000,0});assert(helper);
+ call(cpu,"ShowWindow",{helper,1});
+ auto next_message=[&](uint32_t target,uint32_t message,uint32_t value) {
+   assert(call(cpu,"PeekMessageW",{buffer,0,0,0,1}));
+   assert(rd32(buffer)==target && rd32(buffer+4)==message && rd32(buffer+8)==value);
+ };
+ auto empty_queue=[&] { assert(!call(cpu,"PeekMessageW",{buffer,0,0,0,1})); };
+ assert(shim::post_host_window_focus(main_host,true,main_host)==hwnd);
+ next_message(hwnd,0x1C,1);next_message(helper,0x1C,1);next_message(hwnd,6,1);empty_queue();
+ assert(shim::post_host_window_focus(helper_host,false,main_host)==helper);
+ next_message(helper,6,0);empty_queue();assert(call(cpu,"GetForegroundWindow",{})==hwnd);
+ assert(shim::post_host_window_focus(main_host,false,helper_host)==hwnd);
+ next_message(hwnd,6,0);empty_queue();
+ assert(shim::post_host_window_focus(helper_host,true,helper_host)==helper);
+ next_message(helper,6,1);empty_queue();assert(call(cpu,"GetForegroundWindow",{})==helper);
+ assert(shim::post_host_window_focus(helper_host,false,nullptr)==helper);
+ next_message(hwnd,0x1C,0);next_message(helper,0x1C,0);next_message(helper,6,0);empty_queue();
+ assert(!call(cpu,"GetForegroundWindow",{}));
+ assert(!shim::post_host_window_focus(reinterpret_cast<void*>(0xDEAD),true,main_host));empty_queue();
+ assert(shim::post_host_window_focus(main_host,true,main_host)==hwnd);
+ next_message(hwnd,0x1C,1);next_message(helper,0x1C,1);next_message(hwnd,6,1);empty_queue();
+ assert(call(cpu,"DestroyWindow",{helper}));
+ assert(!shim::post_host_window_focus(helper_host,false,nullptr));empty_queue();
+ assert(call(cpu,"GetForegroundWindow",{})==hwnd);
+ // Single-window platforms share one host surface. Select the active guest
+ // HWND rather than whichever record happens to come first in the map.
+ fake_window=main_host;
+ const uint32_t shared=call(cpu,"CreateWindowExW",{0,cls,title,0,0,0,100,100,0,0,0x400000,0});
+ call(cpu,"ShowWindow",{shared,1});
+ assert(shim::post_host_window_focus(main_host,false,nullptr)==shared);
+ next_message(hwnd,0x1C,0);next_message(shared,0x1C,0);next_message(shared,6,0);empty_queue();
+ assert(call(cpu,"DestroyWindow",{shared}));
+ assert(call(cpu,"DestroyWindow",{hwnd}));assert(host_destroyed==3 && !call(cpu,"IsWindow",{hwnd}));
+ deny_creation=true;assert(!call(cpu,"CreateWindowExW",{0,cls,title,0,0,0,800,600,0,0,0x400000,0}));assert(host_destroyed==4);
  assert(call(cpu,"UnregisterClassW",{cls,0x400000}));
  puts("PASS: real Unicode class/window lifecycle, messages/threads/filters, input snapshots, display bounds/monitor callbacks, virtual desktop settings and unsupported failures");
 }

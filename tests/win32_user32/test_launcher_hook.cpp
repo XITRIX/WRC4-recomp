@@ -7,6 +7,7 @@ uint8_t memory[1024]{};
 extern "C" { uint8_t* recomp_mem=memory; void f_2000E150(X86*); }
 unsigned calls=0;
 uint32_t result=0;
+namespace shim::launcher { void initialize_display_config(X86*) {} }
 extern "C" void f_2000E150_orig(X86* cpu) {
     ++calls;
     assert(rd32(cpu->esp)==0x12345678);

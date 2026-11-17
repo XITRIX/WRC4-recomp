@@ -16,7 +16,13 @@ def main():
     parser.add_argument('--trace',action='store_true')
     parser.add_argument('--seconds',type=float,default=30)
     parser.add_argument('--input-script')
+    parser.add_argument('--resolution',help='persist actual render resolution as WIDTHxHEIGHT[@HZ], e.g. 1920x1080@60')
+    parser.add_argument('--input-command-file',type=Path,help='live test commands: sequence input[+input] hold-seconds')
+    parser.add_argument('--binary',type=Path,default=ROOT/'build/macos-arm64-release/wrc4')
+    parser.add_argument('--data-dir',type=Path,default=ROOT/'build/run/data',help='private settings/cache directory; use a separate directory for cold-cache tests')
+    parser.add_argument('--frame-times',action='store_true',help='record Present intervals in the private data directory')
     parser.add_argument('--screenshots',action='store_true')
+    parser.add_argument('--screenshot-request-file',type=Path,help='capture one private backbuffer for each new integer in this file')
     parser.add_argument('--screenshot-every',type=int,default=120,help='save the first frame and every N presents')
     parser.add_argument('--screenshot-count',type=int,default=30,help='capture span in multiples of --screenshot-every')
     parser.add_argument('--sample-after',type=float,help='capture native thread stacks if still running after this many seconds')
@@ -24,15 +30,26 @@ def main():
     args=parser.parse_args()
     if args.seconds <= 0 or args.screenshot_every <= 0 or args.screenshot_count <= 0:
         parser.error('run duration and screenshot settings must be positive')
-    data=ROOT/'build/run/data';data.mkdir(parents=True,exist_ok=True)
+    data=args.data_dir.resolve();data.mkdir(parents=True,exist_ok=True)
     env=dict(os.environ,WRC4_DATA_DIR=str(data),WRC4_RUNTIME_DIR=str(ROOT/'build/runtime-dlls'),WRC4_WINDOWED='1')
-    if args.headless:env.update(SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy')
+    if args.headless:env.update(SDL_VIDEODRIVER='dummy',SDL_AUDIO_DRIVER='dummy',SDL_AUDIODRIVER='dummy')
     if args.trace:env['RECOMP_TRACE']='1'
     else:env.pop('RECOMP_TRACE',None)
     if args.input_script:env['WRC4_INPUT_SCRIPT']=args.input_script
+    else:env.pop('WRC4_INPUT_SCRIPT',None)
+    if args.resolution:env['WRC4_RESOLUTION']=args.resolution
+    if args.input_command_file:env['WRC4_INPUT_COMMAND_FILE']=str(args.input_command_file.resolve())
+    else:env.pop('WRC4_INPUT_COMMAND_FILE',None)
+    if args.frame_times:env['WRC4_FRAME_TIMES']='1'
+    else:env.pop('WRC4_FRAME_TIMES',None)
+    if args.screenshot_request_file:env['WRC4_SCREENSHOT_REQUEST_FILE']=str(args.screenshot_request_file.resolve())
+    else:env.pop('WRC4_SCREENSHOT_REQUEST_FILE',None)
     if args.screenshots:
         images=ROOT/'build/screenshots';images.mkdir(parents=True,exist_ok=True)
         env.update(WRC4_SCREENSHOT_DIR=str(images),WRC4_SCREENSHOT_EVERY=str(args.screenshot_every),WRC4_SCREENSHOT_COUNT=str(args.screenshot_count))
+    else:
+        for key in ('WRC4_SCREENSHOT_DIR','WRC4_SCREENSHOT_EVERY','WRC4_SCREENSHOT_COUNT','WRC4_SCREENSHOT_FROM'):
+            env.pop(key,None)
     path=ROOT/'build/boot.log'
     if path.exists():
         history=ROOT/'build/boot-history';history.mkdir(parents=True,exist_ok=True)
@@ -41,7 +58,7 @@ def main():
     with path.open('w') as log:
         proc=None;started=time.monotonic()
         try:
-            proc=subprocess.Popen([str(ROOT/'build/macos-arm64/wrc4'),'--game',str(args.game.resolve())],env=env,stdout=log,stderr=subprocess.STDOUT)
+            proc=subprocess.Popen([str(args.binary.resolve()),'--game',str(args.game.resolve())],env=env,stdout=log,stderr=subprocess.STDOUT)
             if args.sample_after:
                 try:proc.wait(timeout=min(args.sample_after,args.seconds))
                 except subprocess.TimeoutExpired:

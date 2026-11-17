@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <initializer_list>
 #include <map>
 #include <string>
@@ -16,8 +17,26 @@ uint8_t* recomp_mem;
 namespace shim {
 bool g_trace=false;
 static auto& functions(){static std::map<std::string,recomp_fn> f;return f;}
+static auto& overrides(){static std::map<std::string,recomp_fn> f;return f;}
 void register_shim(const char*,const char* name,uint16_t,recomp_fn fn){functions()[name]=fn;}
+void register_guest_export_override(const char* dll,const char* name,recomp_fn fn){assert(!std::strcmp(dll,"d3dx9_43.dll"));overrides()[name]=fn;}
 void trace_call(const char*,uint32_t,const Args&,uint32_t){}
+}
+namespace {
+uint32_t fallback_calls=0,fallback_entry=0;
+std::array<uint32_t,3> fallback_args{};
+}
+namespace rt {
+uint32_t guest_module_handle(const std::string& name){return name=="d3dx9_43.dll"?0x30000000:0;}
+uint32_t guest_module_export(uint32_t module,const char* name,uint16_t ordinal){
+ assert(module==0x30000000&&ordinal==0);
+ if(!std::strcmp(name,"D3DXVec3TransformCoord"))return 0x30030561;
+ assert(!std::strcmp(name,"D3DXVec3TransformNormal"));return 0x300305A7;
+}
+uint32_t invoke(X86*,uint32_t entry,std::initializer_list<uint32_t> args,bool pops){
+ assert(pops&&args.size()==3);++fallback_calls;fallback_entry=entry;
+ std::copy(args.begin(),args.end(),fallback_args.begin());return 0xFACEB00C;
+}
 }
 namespace {
 using V3=std::array<float,3>;using V4=std::array<float,4>;using M4=std::array<float,16>;
@@ -109,5 +128,71 @@ void planes_vectors(){
     put(A,V4{0,0,1,-2});put(B,it);call("D3DXPlaneTransform",{A,A,B});auto p=get<V4>(A);
     for(const V3& input:{V3{1,2,2},V3{3,4,2},V3{0,0,2}}){const V3 v=point(input,m);assert(close(p[0]*v[0]+p[1]*v[1]+p[2]*v[2]+p[3],0));}
 }
+// Rounded scalar operations provide a separate oracle for the original SSE
+// grouping. Volatile stores prevent contraction/reassociation in the oracle.
+float fmul(float a,float b){volatile float r=a*b;return r;}
+float fadd(float a,float b){volatile float r=a+b;return r;}
+float fsub(float a,float b){volatile float r=a-b;return r;}
+V3 sse_transform3(const V3& v,const M4& m,bool coord){
+ V4 h{};for(unsigned j=0;j<(coord?4u:3u);++j){
+  const float xy=fadd(fmul(v[1],m[4+j]),fmul(v[0],m[j]));
+  const float z=fmul(v[2],m[8+j]);h[j]=fadd(xy,coord?fadd(z,m[12+j]):z);
+ }
+ if(!coord)return {h[0],h[1],h[2]};
+ volatile float reciprocal=1.0f/h[3];
+ const float refined=fsub(fadd(reciprocal,reciprocal),fmul(fmul(reciprocal,h[3]),reciprocal));
+ return {fmul(h[0],refined),fmul(h[1],refined),fmul(h[2],refined)};
 }
-int main(){std::vector<uint8_t> memory(1<<20);recomp_mem=memory.data();matrices();quaternions();planes_vectors();std::puts("D3DX math passed: stdcall/float/x87 ABI, in-place aliases, 500 inverses, 500 quaternion composition/roundtrips, projections, transformation centers, planes/vectors");}
+void bit_same3(const V3& a,const V3& b){for(unsigned i=0;i<3;++i){
+ if(std::isnan(b[i]))assert(std::isnan(a[i]));else assert(bits(a[i])==bits(b[i]));
+}}
+void vector_overrides(){
+ assert(shim::overrides().size()==2);
+ for(const char* name:{"D3DXVec3TransformCoord","D3DXVec3TransformNormal"})
+  assert(shim::overrides().at(name)==shim::functions().at(name));
+ // Finite random projective transforms must follow each original float
+ // rounding boundary; a homogeneous division-only implementation differs.
+ for(unsigned n=0;n<10000;++n){
+  V3 v{rnd()*128,rnd()*128,rnd()*128};M4 m;for(float& x:m)x=rnd()*16;
+  for(bool coord:{false,true}){
+   const char* name=coord?"D3DXVec3TransformCoord":"D3DXVec3TransformNormal";
+   put(A+1,v);put(B+1,m);std::memset(rt::host_ptr(OUT),0xA5,32);
+   X86 cpu{};cpu.ebx=0x10203040;cpu.esi=0x50607080;cpu.edi=0x90ABCDEF;cpu.ebp=0x12345678;cpu.ftop=5;
+   assert(call(name,{OUT+1,A+1,B+1},&cpu)==OUT+1);
+   assert(cpu.ebx==0x10203040&&cpu.esi==0x50607080&&cpu.edi==0x90ABCDEF&&cpu.ebp==0x12345678&&cpu.ftop==5);
+   assert(rd32(0xf000)==0xdeadbeef&&rd8(OUT)==0xA5&&rd8(OUT+13)==0xA5);
+   const V3 expected=sse_transform3(v,m,coord);bit_same3(get<V3>(OUT+1),expected);
+   // Output may alias either the complete vector or matrix input; input
+   // snapshots must precede the 12-byte store, even for unaligned buffers.
+   put(A+1,v);put(B+1,m);assert(call(name,{A+1,A+1,B+1})==A+1);bit_same3(get<V3>(A+1),expected);
+   put(A+1,v);put(B+1,m);assert(call(name,{B+1,A+1,B+1})==B+1);bit_same3(get<V3>(B+1),expected);
+  }
+ }
+ const V3 v{1,2,3};M4 m=identity();const float nan=std::nanf("");
+ m[12]=m[13]=m[14]=nan;m[15]=INFINITY;
+ put(A,v);put(B,m);call("D3DXVec3TransformNormal",{OUT,A,B});bit_same3(get<V3>(OUT),v);
+ m=identity();m[3]=m[7]=m[11]=m[15]=0;
+ put(B,m);call("D3DXVec3TransformCoord",{OUT,A,B});bit_same3(get<V3>(OUT),sse_transform3(v,m,true));
+ // Check cancellation-sensitive grouping with disparate magnitudes.
+ m=identity();m[0]=1e20f;m[4]=-1e20f;m[8]=3;put(A,V3{1,1,1});put(B,m);
+ call("D3DXVec3TransformNormal",{OUT,A,B});assert(get<V3>(OUT)[0]==3);
+ assert(!fallback_calls);
+}
+void vector_fallback(bool disabled){
+ const auto initial=fallback_calls;const V3 v{1,2,3};put(A,v);put(B,identity());
+ for(bool coord:{false,true}){
+  const char* name=coord?"D3DXVec3TransformCoord":"D3DXVec3TransformNormal";
+  const uint32_t input=disabled?A:0;
+  assert(call(name,{OUT,input,B})==0xFACEB00C);
+  assert(fallback_entry==(coord?0x30030561u:0x300305A7u));
+  assert((fallback_args==std::array<uint32_t,3>{OUT,input,B}));
+ }
+ assert(fallback_calls==initial+2);
+}
+}
+int main(){std::vector<uint8_t> memory(1<<20);recomp_mem=memory.data();
+ if(const char* disabled=std::getenv("WRC4_D3DX_MATH");disabled&&disabled[0]=='0'){
+  vector_fallback(true);std::puts("D3DX vector opt-out passed: raw original exports, exact arguments, return/stack ABI");return 0;
+ }
+ matrices();quaternions();planes_vectors();vector_overrides();vector_fallback(false);
+ std::puts("D3DX math passed: stdcall/float/x87 ABI, aliases/canaries, 10000 exact-rounded vector cases, public override/raw fallback, inverses/quaternions/projections");}

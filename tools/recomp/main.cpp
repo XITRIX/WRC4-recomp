@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -20,8 +22,31 @@
 using namespace recomp;
 
 static int usage() {
-    std::fprintf(stderr, "usage: recomp analyze|lift <exe> [--out <dir>] [--include-dead] [--module <identifier>] [--image-base <address>] [--no-reloc-entries] [--only-entries --entries <file> --external-entries <file>]\n       recomp disasm <exe> <hex addr> [count]\n");
+    std::fprintf(stderr, "usage: recomp analyze|lift <exe> [--out <dir>] [--include-dead] [--module <identifier>] [--image-base <address>] [--no-reloc-entries] [--only-entries --entries <file> --external-entries <file>] [--emit-only <file> --link-entries <file>]\n       recomp disasm <exe> <hex addr> [count]\n");
     return 2;
+}
+
+static bool read_addresses(const std::vector<std::string>& paths, std::vector<uint32_t>& addresses, std::string& error) {
+    for (const std::string& path : paths) {
+        std::ifstream file(path);
+        if (!file) { error = "cannot read addresses: " + path; return false; }
+        std::string line;
+        size_t number = 0;
+        while (std::getline(file, line)) {
+            ++number;
+            if (const size_t comment = line.find('#'); comment != std::string::npos) line.resize(comment);
+            const size_t begin = line.find_first_not_of(" \t\r");
+            if (begin == std::string::npos) continue;
+            line = line.substr(begin, line.find_last_not_of(" \t\r") - begin + 1);
+            try {
+                size_t used = 0;
+                const auto value = std::stoull(line, &used, 16);
+                if (used != line.size() || !value || value > UINT32_MAX) throw std::invalid_argument("address");
+                addresses.push_back(uint32_t(value));
+            } catch (...) { error = "invalid address in " + path + ":" + std::to_string(number); return false; }
+        }
+    }
+    return true;
 }
 
 int main(int argc, char** argv) {
@@ -34,7 +59,7 @@ int main(int argc, char** argv) {
     bool check_esp = false;
     bool no_reloc_entries = false;
     bool only_entries = false;
-    std::vector<std::string> entry_files, hook_files, external_files;
+    std::vector<std::string> entry_files, hook_files, external_files, emit_files, link_files;
     for (int i = 3; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--module") && i + 1 < argc) module = argv[++i];
         else if (!std::strcmp(argv[i], "--image-base") && i + 1 < argc) {
@@ -54,10 +79,14 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--no-reloc-entries")) no_reloc_entries = true;
         else if (!std::strcmp(argv[i], "--only-entries")) only_entries = true;
         else if (!std::strcmp(argv[i], "--external-entries") && i + 1 < argc) external_files.push_back(argv[++i]);
+        else if (!std::strcmp(argv[i], "--emit-only") && i + 1 < argc) emit_files.push_back(argv[++i]);
+        else if (!std::strcmp(argv[i], "--link-entries") && i + 1 < argc) link_files.push_back(argv[++i]);
         else if (cmd != "disasm" || i > 4 || argv[i][0] == '-') return usage();
     }
 
     if (cmd != "analyze" && cmd != "lift" && cmd != "disasm") return usage();
+    if ((!emit_files.empty() || !link_files.empty()) && (cmd != "lift" || only_entries)) return usage();
+    if (!link_files.empty() && emit_files.empty()) return usage();
 
     auto ident_start = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
     if (module.empty() || !ident_start(module.front()) ||
@@ -106,29 +135,13 @@ int main(int argc, char** argv) {
     dcfg.no_reloc_entries = no_reloc_entries;
     dcfg.only_entries = only_entries;
     if ((!external_files.empty() && !only_entries) || (only_entries && entry_files.empty())) return usage();
-    for (const auto& path : external_files) {
-        FILE* file = std::fopen(path.c_str(), "r");
-        if (!file) { std::fprintf(stderr, "error: cannot read external entries: %s\n", path.c_str()); return 1; }
-        char line[256];
-        while (std::fgets(line, sizeof line, file)) {
-            char* end;
-            const auto address = std::strtoull(line, &end, 16);
-            if (end == line) { while (std::isspace(static_cast<unsigned char>(*end))) ++end; if (!*end || *end == '#') continue; }
-            while (std::isspace(static_cast<unsigned char>(*end))) ++end;
-            if (end == line || (*end && *end != '#') || address > UINT32_MAX || !img->is_code(uint32_t(address))) {
-                std::fclose(file); std::fprintf(stderr, "error: invalid external entry in %s\n", path.c_str()); return 1;
-            }
-            dcfg.external_entries.insert(uint32_t(address));
-        }
-        std::fclose(file);
+    std::vector<uint32_t> external;
+    if (!read_addresses(external_files, external, err) || !read_addresses(entry_files, dcfg.extra_entries, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str()); return 1;
     }
-    for (const std::string& path : entry_files) {
-        if (FILE* f = std::fopen(path.c_str(), "r")) {
-            char buf[64];
-            while (std::fgets(buf, sizeof buf, f))
-                if (buf[0] != '#' && std::strlen(buf) > 1) dcfg.extra_entries.push_back(uint32_t(std::strtoul(buf, nullptr, 16)));
-            std::fclose(f);
-        }
+    for (uint32_t address : external) {
+        if (!img->is_code(address)) { std::fprintf(stderr, "error: external entry is not executable: %08X\n", address); return 1; }
+        dcfg.external_entries.insert(address);
     }
     if (!dcfg.extra_entries.empty()) std::printf("%zu extra entry points\n", dcfg.extra_entries.size());
     if (only_entries && dcfg.extra_entries.empty()) return usage();
@@ -169,13 +182,14 @@ int main(int argc, char** argv) {
         lo.include_dead = include_dead;
         lo.check_esp = check_esp;
         lo.force_resumable = only_entries;
-        for (const std::string& path : hook_files)  // same format as --entries
-            if (FILE* f = std::fopen(path.c_str(), "r")) {
-                char buf[64];
-                while (std::fgets(buf, sizeof buf, f))
-                    if (buf[0] != '#' && std::strlen(buf) > 1) lo.hooks.insert(uint32_t(std::strtoul(buf, nullptr, 16)));
-                std::fclose(f);
-            }
+        std::vector<uint32_t> emit, links, hooks;
+        if (!read_addresses(emit_files, emit, err) || !read_addresses(link_files, links, err) || !read_addresses(hook_files, hooks, err) ||
+            (!emit_files.empty() && emit.empty()) || (!link_files.empty() && links.empty())) {
+            std::fprintf(stderr, "error: %s\n", err.empty() ? "empty emission/link entries" : err.c_str()); return 1;
+        }
+        lo.emit_entries.insert(emit.begin(), emit.end());
+        lo.link_entries.insert(links.begin(), links.end());
+        lo.hooks.insert(hooks.begin(), hooks.end());
         LiftStats ls;
         if (!lift_program(*img, dis, disc, lo, ls, err)) {
             std::fprintf(stderr, "error: %s\n", err.c_str());

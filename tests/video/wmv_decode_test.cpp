@@ -28,9 +28,15 @@ static void check(const std::string& path) {
     assert(!decoder.seek(std::numeric_limits<double>::quiet_NaN(), error));
     uint64_t video = 0, audio = 0, sample_count = 0, first_hash = 0;
     double video_pts = -std::numeric_limits<double>::infinity();
-    double audio_pts = video_pts, first_video_pts = 0, peak = 0;
+    double audio_pts = video_pts, presentation_pts = video_pts, first_video_pts = 0, peak = 0;
     while (decoder.next(frame, error)) {
         assert(error.empty() && std::isfinite(frame.pts) && frame.duration > 0);
+        // Future audio must not block discovery of older video. Audio itself
+        // can arrive late at the bounded lookahead cap during long ASF gaps;
+        // retain that real timestamp and every sample instead of retiming it.
+        if(frame.kind==Frame::Video)
+            assert(presentation_pts-frame.pts <= frame.duration+0.000001);
+        presentation_pts = std::max(presentation_pts,frame.pts);
         if (frame.kind == Frame::Video) {
             assert(frame.pts + 0.000001 >= video_pts);
             video_pts = frame.pts;

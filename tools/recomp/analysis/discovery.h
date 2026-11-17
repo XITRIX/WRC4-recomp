@@ -112,6 +112,8 @@ private:
     uint32_t seeds_calls_ = 0, seeds_relocs_ = 0, seeds_gaps_ = 0;
     uint32_t seeds_import_thunks_ = 0;
     uint32_t seeds_thin_callbacks_ = 0;
+    // Exact padded callbacks whose address is installed by a decoded MOV/PUSH.
+    std::map<uint32_t, uint32_t> immediate_thin_callbacks_;
 };
 
 }  // namespace recomp

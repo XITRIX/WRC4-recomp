@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(wrc4_display_modes LANGUAGES CXX)
+enable_testing()
+add_executable(display_modes test_display_modes.cpp)
+target_compile_features(display_modes PRIVATE cxx_std_20)
+target_compile_options(display_modes PRIVATE -UNDEBUG)
+add_test(NAME display_mode_catalog COMMAND display_modes)

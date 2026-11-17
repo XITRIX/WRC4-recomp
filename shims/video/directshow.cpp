@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <cctype>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -59,10 +60,13 @@ struct Graph {
     std::mutex mutex,seek_mutex,delivery_mutex;std::condition_variable wake;std::atomic<uint32_t> refs{1};bool disposing=false,resources_disposed=false,playing=false,stop_worker=false,worker_active=false,eof=false,audio_enabled=true,flushing=false;
     uint32_t token=0,input_filter=0,input_pin=0,mem_input=0,delivery_allocator=0,event_handle=0,notify_flags=0;
     uint32_t graph=0,control=0,event=0,seeking=0,audio=0,event_sink=0,source_filter=0,source_pin=0,allocator=0,audio_filter=0;
-    uint32_t media_type=0,format=0,stride=0,pixel_bytes=4,sample_size=0;int width=0,height=0;
+    uint32_t media_type=0,format=0,stride=0,pixel_bytes=4,sample_size=0;int width=0,height=0;bool top_down=true;
     int32_t volume=0,balance=0,state=0;double duration=0,anchor=0,rate=1,seek_target=0,segment_start=0;uint64_t seek_generation=0;
     Clock::time_point clock=Clock::now();SDL_AudioStream* stream=nullptr;std::unique_ptr<wrc4::media::Decoder> decoder;
     std::string filename;uint64_t video_frames=0;bool nonblack_reported=false;
+    const bool profile=std::getenv("WRC4_VIDEO_PROFILE")!=nullptr;
+    uint32_t perf_frames=0,perf_late=0,perf_bursts=0;double perf_decode=0,perf_setup=0,perf_getbuffer=0,perf_copy=0,perf_receive=0,perf_receive_max=0,perf_late_max=0,perf_audio_queue_max=0;
+    Clock::time_point perf_last_delivery{};
     std::vector<uint32_t> addresses;std::vector<std::array<int32_t,3>> events;
     double position()const {return std::clamp(anchor+(playing?std::chrono::duration<double>(Clock::now()-clock).count()*rate:0.0),0.0,duration>0?duration:1e30);}
 };
@@ -130,12 +134,12 @@ uint32_t query_interface(const std::shared_ptr<Object>&o,const Args&a){if(!a[2])
 }
 uint32_t new_graph(){auto g=std::make_shared<Graph>();g->graph=create_object(Kind::Graph,g);g->token=g->graph;g->control=create_object(Kind::Control,g);g->event=create_object(Kind::Event,g);g->seeking=create_object(Kind::Seeking,g);g->audio=create_object(Kind::Audio,g);g->event_sink=create_object(Kind::EventSink,g);g->source_filter=create_object(Kind::SourceFilter,g);g->source_pin=create_object(Kind::SourcePin,g);g->allocator=create_object(Kind::Allocator,g);g->audio_filter=create_object(Kind::AudioFilter,g);return g->graph;}
 uint32_t copy_media_type(const std::shared_ptr<Graph>&g,uint32_t destination){if(!destination||!g->media_type)return POINTER;std::memcpy(rt::host_ptr(destination),rt::host_ptr(g->media_type),72);const uint32_t size=rd32(g->media_type+64),format=rt::heap_alloc(size);std::memcpy(rt::host_ptr(format),rt::host_ptr(g->format),size);wr32(destination+68,format);wr32(destination+60,0);return OK;}
-void make_media_type(const std::shared_ptr<Graph>&g,unsigned bytes){
-    g->pixel_bytes=bytes;g->stride=(uint32_t(g->width)*bytes+3)&~3u;g->sample_size=g->stride*uint32_t(g->height);
+void make_media_type(const std::shared_ptr<Graph>&g,unsigned bytes,bool top_down){
+    g->pixel_bytes=bytes;g->top_down=top_down;g->stride=(uint32_t(g->width)*bytes+3)&~3u;g->sample_size=g->stride*uint32_t(g->height);
     if(!g->format)g->format=rt::heap_alloc(88,true);if(!g->media_type)g->media_type=rt::heap_alloc(72,true);
     std::memset(rt::host_ptr(g->format),0,88);std::memset(rt::host_ptr(g->media_type),0,72);
     write_guid(g->media_type,VIDEO);write_guid(g->media_type+16,bytes==4?RGB32:RGB24);wr32(g->media_type+32,1);wr32(g->media_type+40,g->sample_size);write_guid(g->media_type+44,VIDEO_INFO);wr32(g->media_type+64,88);wr32(g->media_type+68,g->format);
-    wr64(g->format+40,TICKS/30);wr32(g->format+48,40);wr32(g->format+52,uint32_t(g->width));wr32(g->format+56,uint32_t(g->height));wr16(g->format+60,1);wr16(g->format+62,uint16_t(bytes*8));wr32(g->format+68,g->sample_size);
+    wr64(g->format+40,TICKS/30);wr32(g->format+48,40);wr32(g->format+52,uint32_t(g->width));wr32(g->format+56,uint32_t(top_down?-g->height:g->height));wr16(g->format+60,1);wr16(g->format+62,uint16_t(bytes*8));wr32(g->format+68,g->sample_size);
     auto allocator=object(g->allocator);allocator->properties={3,g->sample_size,1,0};
 }
 uint32_t connect_renderer(X86*c,const std::shared_ptr<Graph>&g){
@@ -153,9 +157,14 @@ uint32_t connect_renderer(X86*c,const std::shared_ptr<Graph>&g){
     guest_call(c,enumeration,2,{enumeration});if(!pin){rt::heap_free(scratch);return FAIL;}
     bool connected=false;
     for(unsigned bytes:{4u,3u}){
-        make_media_type(g,bytes);
-        const uint32_t accept=guest_call(c,pin,11,{pin,g->media_type});if(accept!=OK)continue;
-        result=guest_call(c,pin,4,{pin,g->source_pin,g->media_type});if(int32_t(result)>=0){connected=true;break;}
+        // RGB DIBs permit negative biHeight. Prefer top-down so BGRA output can
+        // be copied contiguously and the original renderer uses positive pitch.
+        // Retain bottom-up negotiation for sinks that do not accept it.
+        for(bool top_down:{true,false}){
+            make_media_type(g,bytes,top_down);
+            const uint32_t accept=guest_call(c,pin,11,{pin,g->media_type});if(accept!=OK)continue;
+            result=guest_call(c,pin,4,{pin,g->source_pin,g->media_type});if(int32_t(result)>=0){connected=true;break;}
+        }if(connected)break;
     }
     if(!connected){guest_call(c,pin,2,{pin});rt::heap_free(scratch);rt::log("DirectShow renderer rejected decoded RGB32/RGB24 media");return FAIL;}
     g->input_pin=pin;const uint32_t iid=guest_guid(MEM_INPUT);wr32(scratch,0);
@@ -178,7 +187,7 @@ uint32_t connect_renderer(X86*c,const std::shared_ptr<Graph>&g){
     rt::heap_free(properties);if(int32_t(result)<0)return result;
     result=guest_call(c,g->mem_input,4,{g->mem_input,g->delivery_allocator,0});if(int32_t(result)<0)return result;
     result=guest_call(c,g->delivery_allocator,5,{g->delivery_allocator});if(int32_t(result)<0)return result;
-    rt::log("DirectShow connected graph=%08X filter=%08X pin=%08X meminput=%08X Receive=%08X RGB%u %dx%d stride=%u allocator=%08X guestAllocator=%u Commit=%08X",g->graph,g->input_filter,g->input_pin,g->mem_input,rd32(rd32(g->mem_input)+24),g->pixel_bytes*8,g->width,g->height,g->stride,g->delivery_allocator,g->delivery_allocator!=g->allocator,result);
+    rt::log("DirectShow connected graph=%08X filter=%08X pin=%08X meminput=%08X Receive=%08X RGB%u %dx%d %s stride=%u allocator=%08X guestAllocator=%u Commit=%08X",g->graph,g->input_filter,g->input_pin,g->mem_input,rd32(rd32(g->mem_input)+24),g->pixel_bytes*8,g->width,g->height,g->top_down?"top-down":"bottom-up",g->stride,g->delivery_allocator,g->delivery_allocator!=g->allocator,result);
     guest_call(c,g->input_filter,8,{g->input_filter,0}); // Native worker owns pacing; no Windows reference-clock thread.
     guest_call(c,g->input_filter,5,{g->input_filter});
     const int64_t stop=int64_t(g->duration*TICKS);const double rate=1;uint64_t rate_bits;std::memcpy(&rate_bits,&rate,8);
@@ -187,12 +196,21 @@ uint32_t connect_renderer(X86*c,const std::shared_ptr<Graph>&g){
 }
 uint32_t new_sample(const std::shared_ptr<Graph>&g,uint32_t size){uint32_t address=create_object(Kind::Sample,g);auto sample=object(address);sample->capacity=size;sample->length=size;sample->buffer=rt::heap_alloc(size,true);return address;}
 void event(const std::shared_ptr<Graph>&g,int32_t code,int32_t p1=0,int32_t p2=0){std::lock_guard lock(g->mutex);if(code==1&&std::any_of(g->events.begin(),g->events.end(),[](auto e){return e[0]==1;}))return;g->events.push_back({code,p1,p2});if(g->event_handle)set_event(g->event_handle);g->wake.notify_all();}
+double elapsed_ms(Clock::time_point start){return std::chrono::duration<double,std::milli>(Clock::now()-start).count();}
+void report_video_profile(const std::shared_ptr<Graph>&g){
+    if(!g->profile||!g->perf_frames)return;double n=g->perf_frames;
+    rt::log("DirectShow perf graph=%08X frames=%u decode=%.3fms setup=%.3fms GetBuffer=%.3fms copy=%.3fms Receive=%.3fms ReceiveMax=%.3fms late=%u lateMax=%.3fms burstGaps=%u audioQueueMax=%.3fms",g->graph,g->perf_frames,g->perf_decode/n,g->perf_setup/n,g->perf_getbuffer/n,g->perf_copy/n,g->perf_receive/n,g->perf_receive_max,g->perf_late,g->perf_late_max,g->perf_bursts,g->perf_audio_queue_max);
+    g->perf_frames=g->perf_late=g->perf_bursts=0;g->perf_decode=g->perf_setup=g->perf_getbuffer=g->perf_copy=g->perf_receive=g->perf_receive_max=g->perf_late_max=g->perf_audio_queue_max=0;
+}
 void video_frame(X86*c,const std::shared_ptr<Graph>&g,const wrc4::media::Frame&frame,bool discontinuity){
     if(!g->mem_input)return;
     if(frame.width!=g->width||frame.height!=g->height||frame.pixels.size()<size_t(g->width)*g->height*4){rt::log("DirectShow decoder changed frame dimensions unexpectedly");return;}
     const int64_t start=int64_t((frame.pts-g->segment_start)*TICKS),end=start+int64_t(std::max(frame.duration,1.0/120)*TICKS);
+    const auto setup_started=g->profile?Clock::now():Clock::time_point{};
     const uint32_t scratch=rt::heap_alloc(24,true);wr64(scratch+8,uint64_t(start));wr64(scratch+16,uint64_t(end));
+    const auto getbuffer_started=g->profile?Clock::now():Clock::time_point{};
     uint32_t hr=guest_call(c,g->delivery_allocator,7,{g->delivery_allocator,scratch,scratch+8,scratch+16,0});
+    if(g->profile)g->perf_getbuffer+=elapsed_ms(getbuffer_started);
     const uint32_t address=rd32(scratch);uint32_t buffer=0;
     if(int32_t(hr)>=0&&address){hr=guest_call(c,address,3,{address,scratch+4});buffer=rd32(scratch+4);
         if(int32_t(hr)>=0&&(!buffer||int32_t(guest_call(c,address,4,{address}))<int32_t(g->sample_size)))hr=FAIL;
@@ -205,18 +223,28 @@ void video_frame(X86*c,const std::shared_ptr<Graph>&g,const wrc4::media::Frame&f
     rt::heap_free(scratch);
     if(int32_t(hr)<0){rt::log("DirectShow sample allocation/setup failed graph=%08X allocator=%08X hr=%08X",g->graph,g->delivery_allocator,hr);if(address)guest_call(c,address,2,{address});event(g,3,int32_t(hr));return;}
     auto sample=object(address);
-    for(int y=0;y<g->height;y++){
-        const uint8_t* source=frame.pixels.data()+size_t(y)*g->width*4;uint8_t* destination=rt::host_ptr(buffer)+size_t(g->height-1-y)*g->stride;
+    if(g->profile)g->perf_setup+=elapsed_ms(setup_started);
+    const auto copy_started=g->profile?Clock::now():Clock::time_point{};
+    if(g->top_down&&g->pixel_bytes==4&&g->stride==uint32_t(g->width)*4)std::memcpy(rt::host_ptr(buffer),frame.pixels.data(),g->sample_size);
+    else for(int y=0;y<g->height;y++){
+        const uint8_t* source=frame.pixels.data()+size_t(y)*g->width*4;uint8_t* destination=rt::host_ptr(buffer)+size_t(g->top_down?y:g->height-1-y)*g->stride;
         if(g->pixel_bytes==4)std::memcpy(destination,source,size_t(g->width)*4);
         else for(int x=0;x<g->width;x++)std::memcpy(destination+x*3,source+x*4,3);
     }
+    if(g->profile)g->perf_copy+=elapsed_ms(copy_started);
     const uint64_t index=++g->video_frames;uint64_t nonzero=0;uint8_t maximum=0;
     if(index==1||index%120==0||!g->nonblack_reported){for(size_t i=0;i<frame.pixels.size();i+=4)for(unsigned ch=0;ch<3;++ch){nonzero+=frame.pixels[i+ch]!=0;maximum=std::max(maximum,frame.pixels[i+ch]);}}
     const bool diagnostic=index==1||index%120==0||(!g->nonblack_reported&&nonzero);if(nonzero)g->nonblack_reported=true;if(sample)sample->diagnostic=diagnostic;
+    const auto receive_started=g->profile?Clock::now():Clock::time_point{};
     hr=guest_call(c,g->mem_input,6,{g->mem_input,address});
+    if(g->profile){double receive_ms=elapsed_ms(receive_started);g->perf_receive+=receive_ms;g->perf_receive_max=std::max(g->perf_receive_max,receive_ms);++g->perf_frames;
+        auto now=Clock::now();if(!discontinuity&&g->perf_last_delivery!=Clock::time_point{}&&std::chrono::duration<double>(now-g->perf_last_delivery).count()<frame.duration*0.5)++g->perf_bursts;g->perf_last_delivery=now;
+        std::lock_guard lock(g->mutex);if(!g->flushing){double clock=g->anchor+(g->playing?std::chrono::duration<double>(now-g->clock).count()*g->rate:0.0);double late=std::max(0.0,(clock-frame.pts)*1000);g->perf_late_max=std::max(g->perf_late_max,late);if(late>frame.duration*1000)++g->perf_late;}
+    }
     if(int32_t(hr)<0&&!diagnostic){for(size_t i=0;i<frame.pixels.size();i+=4)for(unsigned ch=0;ch<3;++ch){nonzero+=frame.pixels[i+ch]!=0;maximum=std::max(maximum,frame.pixels[i+ch]);}}
     if(diagnostic||int32_t(hr)<0)rt::log("DirectShow frame graph=%08X file=%s frame=%llu pts=%.3f stream=%.3f sample=%08X buffer=%08X bytes=%u BGRnonzero=%llu max=%u Receive=%08X nativeSample=%u GetPointer=%u GetLength=%u GetTime=%u",g->graph,g->filename.c_str(),static_cast<unsigned long long>(index),frame.pts,double(start)/TICKS,address,buffer,g->sample_size,static_cast<unsigned long long>(nonzero),maximum,hr,bool(sample),sample?sample->pointer_queries.load()-1:0,sample?sample->length_queries.load():0,sample?sample->time_queries.load():0);
     guest_call(c,address,2,{address});
+    if(g->profile&&g->perf_frames>=120)report_video_profile(g);
 }
 uint32_t seek_graph(X86*c,const std::shared_ptr<Graph>&g,double position){
     // BeginFlush must precede waiting for streaming calls, because Receive or
@@ -250,7 +278,10 @@ void worker_loop(X86*c,const std::shared_ptr<Graph>&g){
         {std::lock_guard lock(g->mutex);if(g->seek_generation!=seen_seek){seen_seek=g->seek_generation;seek=g->seek_target;do_seek=true;if(g->stream)SDL_ClearAudioStream(g->stream);}}
         if(do_seek){if(!g->decoder->seek(seek,error)){rt::log("DirectShow seek: %s",error.c_str());event(g,3,int32_t(FAIL));break;}discontinuity=true;}
         wrc4::media::Frame frame;
-        if(!g->decoder->next(frame,error)){
+        const auto decode_started=g->profile?Clock::now():Clock::time_point{};
+        bool decoded=g->decoder->next(frame,error);if(g->profile)g->perf_decode+=elapsed_ms(decode_started);
+        if(!decoded){
+            report_video_profile(g);
             std::lock_guard delivery(g->delivery_mutex);
             {std::lock_guard lock(g->mutex);if(g->flushing||seen_seek!=g->seek_generation)continue;
                 // The guest pin may synchronously notify EC_COMPLETE. Publish
@@ -266,6 +297,9 @@ void worker_loop(X86*c,const std::shared_ptr<Graph>&g){
         {std::unique_lock lock(g->mutex);
             for(;;){
                 if(g->stop_worker||seen_seek!=g->seek_generation){discard=true;break;}
+                // A removed audio renderer must not pace future audio packets
+                // ahead of video. Still decode/demux them to advance the file.
+                if(frame.kind==wrc4::media::Frame::Audio&&!g->audio_enabled){discard=true;break;}
                 if(!g->playing){g->wake.wait(lock);continue;}
                 // Demuxed timestamps may extend past the advertised duration
                 // (codec padding). Public seeking positions are clamped, but
@@ -286,6 +320,7 @@ void worker_loop(X86*c,const std::shared_ptr<Graph>&g){
                 if(g->stream){SDL_SetAudioStreamGain(g->stream,float(std::pow(10.0,g->volume/2000.0)));SDL_ResumeAudioStreamDevice(g->stream);}else rt::log("DirectShow audio: %s",SDL_GetError());
             }
             if(g->audio_enabled&&g->stream&&!frame.samples.empty())SDL_PutAudioStreamData(g->stream,frame.samples.data(),int(frame.samples.size()*sizeof(float)));
+            if(g->profile&&g->stream){int bytes=SDL_GetAudioStreamQueued(g->stream);if(bytes>0)g->perf_audio_queue_max=std::max(g->perf_audio_queue_max,double(bytes)*1000/(48000*2*sizeof(float)));}
         }
     }
     bool cleanup;
@@ -299,7 +334,7 @@ uint32_t play(X86*c,const std::shared_ptr<Graph>&g){
     if(restart){uint32_t hr=seek_graph(c,g,0);if(int32_t(hr)<0)return hr;}
     if(g->input_filter){const uint32_t hr=guest_call(c,g->input_filter,6,{g->input_filter,0,0});rt::log("DirectShow Run graph=%08X filter=%08X = %08X",g->graph,g->input_filter,hr);if(int32_t(hr)<0)return hr;}
     bool launch=false;
-    {std::lock_guard lock(g->mutex);g->clock=Clock::now();g->playing=true;g->state=2;if(!g->worker_active){g->worker_active=true;g->stop_worker=false;launch=true;}if(g->stream)SDL_ResumeAudioStreamDevice(g->stream);g->wake.notify_all();}
+    {std::lock_guard lock(g->mutex);if(!g->playing)g->clock=Clock::now();g->playing=true;g->state=2;if(!g->worker_active){g->worker_active=true;g->stop_worker=false;launch=true;}if(g->stream)SDL_ResumeAudioStreamDevice(g->stream);g->wake.notify_all();}
     if(launch){static uint32_t thunk=rt::alloc_thunk(worker_entry);if(!rt::start_thread(thunk,g->token,2u<<20,false,{})){std::lock_guard lock(g->mutex);g->worker_active=false;g->playing=false;return FAIL;}}
     return OK;
 }

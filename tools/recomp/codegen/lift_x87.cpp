@@ -48,18 +48,19 @@ bool FnLifter::lift_x87(LInsn& li) {
     auto arith = [&](const char* op, bool reverse, bool pop, bool integer) {
         if (mem) {
             line("const double s = {};", load_mem(integer));
-            line("ST(0) = {};", reverse ? std::format("s {} ST(0)", op) : std::format("ST(0) {} s", op));
+            line("fset(c, 0, {});", reverse ? std::format("s {} ST(0)", op) : std::format("ST(0) {} s", op));
         } else {
             const int d = nst >= 1 ? st[0] : 1, s = nst >= 2 ? st[1] : 0;
-            line("ST({0}) = {1};", d, reverse ? std::format("ST({}) {} ST({})", s, op, d) : std::format("ST({}) {} ST({})", d, op, s));
+            line("fset(c, {0}, {1});", d, reverse ? std::format("ST({}) {} ST({})", s, op, d) : std::format("ST({}) {} ST({})", d, op, s));
         }
         if (pop) line("fpop(c);");
     };
 
     switch (m) {
         case ZYDIS_MNEMONIC_FLD:
-            if (mem) line("fpush(c, {});", load_mem(false));
-            else line("{{ const double v = ST({}); fpush(c, v); }}", st[0] >= 0 ? st[0] : 0);
+            if (mem && mem->size == 80) line("fpush80(c, {});", ea(*mem));
+            else if (mem) line("fpush(c, {});", load_mem(false));
+            else line("fpush_st(c, {});", st[0] >= 0 ? st[0] : 0);
             return true;
         case ZYDIS_MNEMONIC_FILD:
             line("fpush(c, {});", load_mem(true));
@@ -76,11 +77,11 @@ bool FnLifter::lift_x87(LInsn& li) {
             if (mem) {
                 switch (mem->size) {
                     case 32: line("wrf32({}, (float)ST(0));", ea(*mem)); break;
-                    case 80: line("recomp_wrf80({}, ST(0));", ea(*mem)); break;
+                    case 80: line("fst80(c, {}, 0);", ea(*mem)); break;
                     default: line("wrf64({}, ST(0));", ea(*mem)); break;
                 }
             } else {
-                line("ST({}) = ST(0);", st[0] >= 0 ? st[0] : 1);
+                line("fcopy(c, {}, 0);", st[0] >= 0 ? st[0] : 1);
             }
             if (m == ZYDIS_MNEMONIC_FSTP) line("fpop(c);");
             return true;
@@ -114,31 +115,33 @@ bool FnLifter::lift_x87(LInsn& li) {
         case ZYDIS_MNEMONIC_FDIVRP: arith("/", true, true, false); return true;
         case ZYDIS_MNEMONIC_FIDIVR: arith("/", true, false, true); return true;
 
-        case ZYDIS_MNEMONIC_FCHS: line("ST(0) = -ST(0);"); return true;
-        case ZYDIS_MNEMONIC_FABS: line("ST(0) = fabs(ST(0));"); return true;
-        case ZYDIS_MNEMONIC_FSQRT: line("ST(0) = sqrt(ST(0));"); return true;
-        case ZYDIS_MNEMONIC_FSIN: line("ST(0) = sin(ST(0)); c->fsw &= ~0x400;"); return true;
-        case ZYDIS_MNEMONIC_FCOS: line("ST(0) = cos(ST(0)); c->fsw &= ~0x400;"); return true;
+        case ZYDIS_MNEMONIC_FCHS: line("fset(c, 0, -ST(0));"); return true;
+        case ZYDIS_MNEMONIC_FABS: line("fset(c, 0, fabs(ST(0)));"); return true;
+        case ZYDIS_MNEMONIC_FSQRT: line("fset(c, 0, sqrt(ST(0)));"); return true;
+        case ZYDIS_MNEMONIC_FSIN: line("fset(c, 0, sin(ST(0))); c->fsw &= ~0x400;"); return true;
+        case ZYDIS_MNEMONIC_FCOS: line("fset(c, 0, cos(ST(0))); c->fsw &= ~0x400;"); return true;
         case ZYDIS_MNEMONIC_FSINCOS:
-            line("{{ const double x = ST(0); ST(0) = sin(x); fpush(c, cos(x)); c->fsw &= ~0x400; }}");
+            line("{{ const double x = ST(0); fset(c, 0, sin(x)); fpush(c, cos(x)); c->fsw &= ~0x400; }}");
             return true;
-        case ZYDIS_MNEMONIC_FPTAN: line("ST(0) = tan(ST(0)); fpush(c, 1.0); c->fsw &= ~0x400;"); return true;
-        case ZYDIS_MNEMONIC_FPATAN: line("ST(1) = atan2(ST(1), ST(0)); fpop(c);"); return true;
-        case ZYDIS_MNEMONIC_FYL2X: line("ST(1) = ST(1) * log2(ST(0)); fpop(c);"); return true;
-        case ZYDIS_MNEMONIC_FYL2XP1: line("ST(1) = ST(1) * log2(ST(0) + 1.0); fpop(c);"); return true;
-        case ZYDIS_MNEMONIC_F2XM1: line("ST(0) = exp2(ST(0)) - 1.0;"); return true;
-        case ZYDIS_MNEMONIC_FSCALE: line("ST(0) = ldexp(ST(0), (int)trunc(ST(1)));"); return true;
-        case ZYDIS_MNEMONIC_FRNDINT: line("ST(0) = recomp_fround(c, ST(0));"); return true;
+        case ZYDIS_MNEMONIC_FPTAN: line("fset(c, 0, tan(ST(0))); fpush(c, 1.0); c->fsw &= ~0x400;"); return true;
+        case ZYDIS_MNEMONIC_FPATAN: line("fset(c, 1, atan2(ST(1), ST(0))); fpop(c);"); return true;
+        case ZYDIS_MNEMONIC_FYL2X: line("fset(c, 1, ST(1) * log2(ST(0))); fpop(c);"); return true;
+        case ZYDIS_MNEMONIC_FYL2XP1: line("fset(c, 1, ST(1) * log2(ST(0) + 1.0)); fpop(c);"); return true;
+        case ZYDIS_MNEMONIC_F2XM1: line("fset(c, 0, exp2(ST(0)) - 1.0);"); return true;
+        case ZYDIS_MNEMONIC_FSCALE: line("fset(c, 0, ldexp(ST(0), (int)trunc(ST(1))));"); return true;
+        case ZYDIS_MNEMONIC_FRNDINT: line("fset(c, 0, recomp_fround(c, ST(0)));"); return true;
         case ZYDIS_MNEMONIC_FPREM: line("recomp_fprem(c, 0);"); return true;
         case ZYDIS_MNEMONIC_FPREM1: line("recomp_fprem(c, 1);"); return true;
         case ZYDIS_MNEMONIC_FXCH: {
             const int i = nst >= 2 ? (st[0] == 0 ? st[1] : st[0]) : (nst == 1 ? st[0] : 1);
-            line("{{ const double t = ST(0); ST(0) = ST({0}); ST({0}) = t; }}", i);
+            line("fxch(c, {});", i);
             return true;
         }
         case ZYDIS_MNEMONIC_FINCSTP: line("c->ftop = (c->ftop + 1) & 7;"); return true;
         case ZYDIS_MNEMONIC_FDECSTP: line("c->ftop = (c->ftop - 1) & 7;"); return true;
-        case ZYDIS_MNEMONIC_FFREE: case ZYDIS_MNEMONIC_FNOP: case ZYDIS_MNEMONIC_FWAIT:
+        case ZYDIS_MNEMONIC_FFREE:
+            line("c->ftag |= (uint16_t)(3u << (((c->ftop + {}) & 7) * 2));", st[0] >= 0 ? st[0] : 0);return true;
+        case ZYDIS_MNEMONIC_FNOP: case ZYDIS_MNEMONIC_FWAIT:
             return true;
 
         case ZYDIS_MNEMONIC_FCOM: case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FUCOMP:

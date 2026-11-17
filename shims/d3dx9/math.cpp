@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "../shim.h"
@@ -35,6 +36,45 @@ V3 sub(const V3& a,const V3& b) { return {a[0]-b[0],a[1]-b[1],a[2]-b[2]}; }
 V3 cross(const V3& a,const V3& b) { return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]}; }
 V3 normalize3(const V3& v) { const float n=std::sqrt(dot3(v,v));return n?V3{v[0]/n,v[1]/n,v[2]/n}:V3{}; }
 V4 transform(const V4& v,const M4& m) { V4 r{};for(unsigned j=0;j<4;j++)for(unsigned k=0;k<4;k++)r[j]+=v[k]*m[4*k+j];return r; }
+V3 transform3(const V3& v,const M4& m,bool coordinate) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    // Preserve the public D3DX SSE kernels' single-precision grouping. In
+    // particular, normals never evaluate the translation row (even if it has
+    // NaN/Inf), and coordinates add translation to the Z product first.
+    V4 h{};
+    const unsigned lanes=coordinate?4:3;
+    for(unsigned j=0;j<lanes;++j) {
+        const float xy=v[1]*m[4+j]+v[0]*m[j];
+        const float z=v[2]*m[8+j];
+        h[j]=xy+(coordinate?z+m[12+j]:z);
+    }
+    if(!coordinate)return {h[0],h[1],h[2]};
+    // The original SSE routine refines RCPPS once. The lifter implements its
+    // estimate as 1/w; keep its explicit rounded refinement, including the
+    // non-finite/zero-w behavior, rather than silently replacing it with x/w.
+    const float reciprocal=1.0f/h[3];
+    const float product=reciprocal*h[3];
+    const float correction=product*reciprocal;
+    const float refined=(reciprocal+reciprocal)-correction;
+    return {h[0]*refined,h[1]*refined,h[2]*refined};
+}
+uint32_t transform3_or_original(X86* c,const Args& a,bool coordinate) {
+    static const bool enabled=[] {
+        const char* value=std::getenv("WRC4_D3DX_MATH");
+        return !value||value[0]!='0';
+    }();
+    if(enabled&&a[0]&&a[1]&&a[2])
+        return store(a[0],transform3(load<V3>(a[1]),load<M4>(a[2]),coordinate));
+    // Resolve the raw public export: resolving the overridden import here
+    // would recurse. The original DLL remains responsible for fallback cases.
+    uint32_t module=rt::guest_module_handle("d3dx9_43.dll");
+    if(!module)module=rt::guest_module_handle("d3dx9_42.dll");
+    const char* name=coordinate?"D3DXVec3TransformCoord":"D3DXVec3TransformNormal";
+    const uint32_t original=module?rt::guest_module_export(module,name,0):0;
+    return original?rt::invoke(c,original,{a[0],a[1],a[2]},true):0;
+}
 V4 quaternion_multiply(const V4& a,const V4& b) {
     // D3DXQuaternionMultiply(out,q1,q2) returns q2*q1.
     return {b[3]*a[0]+b[0]*a[3]+b[1]*a[2]-b[2]*a[1],
@@ -128,8 +168,16 @@ STDCALL(d3dx9_42,D3DXQuaternionRotationMatrix,2) { if(!a[1])return 0;return stor
 STDCALL(d3dx9_42,D3DXQuaternionRotationYawPitchRoll,4) { return store(a[0],quaternion_ypr(scalar(a[1]),scalar(a[2]),scalar(a[3]))); }
 STDCALL(d3dx9_42,D3DXQuaternionNormalize,2) { if(!a[1])return 0;V4 v=load<V4>(a[1]);float n=0;for(float x:v)n+=x*x;n=std::sqrt(n);for(float& x:v)x/=n;return store(a[0],v); }
 STDCALL(d3dx9_42,D3DXVec4Transform,3) { if(!a[1]||!a[2])return 0;return store(a[0],transform(load<V4>(a[1]),load<M4>(a[2]))); }
-STDCALL(d3dx9_42,D3DXVec3TransformCoord,3) { if(!a[1]||!a[2])return 0;const auto v=load<V3>(a[1]);const auto r=transform({v[0],v[1],v[2],1},load<M4>(a[2]));return store(a[0],V3{r[0]/r[3],r[1]/r[3],r[2]/r[3]}); }
-STDCALL(d3dx9_42,D3DXVec3TransformNormal,3) { if(!a[1]||!a[2])return 0;const auto v=load<V3>(a[1]);const auto r=transform({v[0],v[1],v[2],0},load<M4>(a[2]));return store(a[0],V3{r[0],r[1],r[2]}); }
+STDCALL(d3dx9_42,D3DXVec3TransformCoord,3) { return transform3_or_original(c,a,true); }
+STDCALL(d3dx9_42,D3DXVec3TransformNormal,3) { return transform3_or_original(c,a,false); }
+// The foreground race profile proves these named public calls are hot through
+// Engine's ordinary D3DX imports. Opt in only these operations; resource/effect
+// APIs and raw original exports retain their existing dispatch and behavior.
+static const bool g_vector_math_overrides=[] {
+    register_guest_export_override("d3dx9_43.dll","D3DXVec3TransformCoord",imp_d3dx9_42_D3DXVec3TransformCoord);
+    register_guest_export_override("d3dx9_43.dll","D3DXVec3TransformNormal",imp_d3dx9_42_D3DXVec3TransformNormal);
+    return true;
+}();
 STDCALL(d3dx9_42,D3DXPlaneTransform,3) { if(!a[1]||!a[2])return 0;return store(a[0],transform(load<V4>(a[1]),load<M4>(a[2]))); }
 STDCALL(d3dx9_42,D3DXPlaneNormalize,2) { if(!a[1])return 0;auto p=load<V4>(a[1]);const float n=std::sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]);for(float& x:p)x=n?x/n:0;return store(a[0],p); }
 STDCALL(d3dx9_42,D3DXPlaneFromPointNormal,3) { if(!a[1]||!a[2])return 0;const auto p=load<V3>(a[1]),n=load<V3>(a[2]);return store(a[0],V4{n[0],n[1],n[2],-dot3(p,n)}); }

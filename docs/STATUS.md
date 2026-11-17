@@ -1,5 +1,69 @@
 # WRC4 port status
 
+Active settings/race checkpoint, November 17: the optimized native macOS build
+renders an actual **1920×1080** backbuffer. Game Options, Control Options, HUD
+Options and Audio Options open through normal input, accept representative
+value changes, and return without the former settings crash. Controller slot
+selection also opens the original no-device state. Local captures and the
+binary identity are under `build/evidence/settings-1080p/`.
+
+Quick Stage now runs actual race worlds. Captures show France SS1 with the
+car at 73 km/h in second gear, and Mexico Otates with driving and gear changes.
+The former callback, MMX texture-conversion and CRT math faults are resolved.
+Evidence is private under `build/evidence/race-first-drive/` and
+`build/evidence/race-clock-probe/`. Stable high frame rate is still unproven:
+first-use native pipeline compilation causes individual stalls over 200 ms,
+and the original engine throttles genuinely inactive windows.
+
+The excessive-volume defect is corrected. Initial silent mixer captures
+reproduced the report: race output exceeded full scale by over 20 dB while
+custom processing buses received silence.
+The pinned FACT backend returned success from unimplemented cue send/matrix
+APIs, bypassing the original routing. A tracked implementation now copies and
+persists the original exclusive sends/matrices across active and future waves.
+Synthetic PCM routing tests pass, and an actual France SS1 driving run now sends
+nonzero audio through the original processing buses. A 15-second capture fell
+from peak 14.52/RMS 1.494/23.69% over-one samples to peak 1.505/RMS 0.290/0.20%;
+a second driving sample had peak 3.029/RMS 0.208/0.38%. Remaining transient
+peaks match the original compressor makeup behavior in a bounded code audit; exact 1.5× and 3× gains are observed. All seven original
+Audio Options volume sliders were lowered from eight to two bars for testing.
+A fresh 15-second driving capture then measured peak 0.5804, RMS 0.0984
+(−20.14 dBFS), zero over-range/nonfinite samples and no capture-window queue loss.
+The original master-meter effect does not add amplification. The user approved
+speaker playback for a short listening test and confirmed the volume is good.
+Engine authenticity remains uncertain: the user described it as a little funny
+but possibly the original game's sound. No arbitrary backend master attenuation or clock rescaling is applied.
+
+A trial DXVK 60 FPS limit measured 59.86 average FPS over a capture-free
+35-second foreground drive, median 16.61 ms, p95 19.23 ms, p99 24.09 ms and
+39.55 ms maximum. This remains short of a smooth-frame-pacing claim. These
+smaller tails occur mainly outside native Present. First-use pipeline stalls
+are separately proven: one run logged 21 compiles totalling 8.4 seconds.
+Private pipeline caching/warmup is functional, but an exact car/stage restart
+comparison and broader first-use mitigation remain open. The user reports
+one-second video freezes while the car continues moving, making fast driving
+unplayable; a warmed cache or 60 FPS average does not satisfy that requirement.
+A native asynchronous pipeline prototype is being prepared and must be tested
+on a cold, unvisited track for both frame stalls and complete road/car rendering.
+
+A foreground race thread sample identifies two public D3DX vector transforms
+on the critical worker path. Narrow native Coord/Normal overrides are built and
+pass 10,000 independently rounded synthetic cases, alias/ABI/canary checks and
+raw-original fallback tests. Actual before/after race profiling is still pending.
+
+Production clock tests and an unchanged original engine-timer harness track
+wall time; a warm HUD sample advanced 13.18 seconds over about 13.24 wall seconds.
+That does not establish smooth presentation or correct audible engine pitch.
+
+Native movie delivery now uses timestamp ordering and the same-format public
+D3DX upload path. The 120-second capture-free diagnostic retains zero late
+frames in steady movie blocks; typical menu presentation is around 120 FPS.
+Its overall frame-time report still has spikes, so it is not a stable-gameplay
+result. A separate diagnostic identifies the original engine's `Sleep(50)`
+inactive-app throttle. SDL focus routing is corrected in source and synthetic
+tests; foreground gameplay still needs repeatable warm-cache measurements. Evidence is under
+`build/evidence/menu-video-ordered*` and `menu-throttle-*`.
+
 Evidence checkpoint: November 17, 2026. The native ARM64 macOS build reaches the
 **original main menu**, showing Quick Stage, Rally Mode, Career, Multiplayer,
 My WRC and Options over the moving rally-video background. The actual 640×480
@@ -8,9 +72,10 @@ input advances startup and profile/tutorial prompts; the game writes a private
 298,241-byte GameProgression profile. The bounded 150-second run contains no
 fatal error, crash or reported stack imbalance.
 
-This establishes the requested macOS menu milestone. Stage gameplay, audible
-output, physical controller testing, full profile/save round-trip behavior and
-iOS/Switch hardware remain unvalidated.
+The earlier capture establishes the macOS menu milestone. Current work has
+advanced to driving; correct audible output, sustained frame pacing, complete
+pause/replay settings, full profile/save round trips and iOS/Switch hardware
+remain unvalidated.
 
 The supplied Steam files are read locally and never tracked or uploaded.
 
@@ -71,10 +136,10 @@ The supplied Steam files are read locally and never tracked or uploaded.
 ## Current default lift
 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
-The current generated registry adds 541 supplemental entries (2,434 instructions),
-giving 152,315 combined function-table entries and 7,030,552 instructions in the
-module metadata. Selective relifting replaces 12 functions (2,984 instructions)
-across 11 copied chunks. Replacement instructions are recorded separately and
+The current generated registry adds 560 supplemental functions (3,792 instructions),
+giving 152,334 combined function-table entries and 7,031,910 instructions in the
+module metadata. Selective relifting replaces 396 main-module function bodies
+across 124 copied chunks, plus 104 D3DX9 bodies across five copied chunks. Replacement instructions are recorded separately and
 are not added again to the base/supplement discovery totals. Generated entries
 alone do not prove execution; none of these counts measures executed coverage.
 
@@ -102,8 +167,9 @@ from analysis; only the combined source list and registry select build inputs.
 ## Observed native startup
 
 The complete default module set compiles and links to an approximately 435 MiB
-Mach-O ARM64 executable using the local Dirt2 dependency cache. The current
-startup-debug build uses `WRC4_GENERATED_OPT_LEVEL=0`; the project default is 2.
+Mach-O ARM64 executable using the local Dirt2 dependency cache. The original
+startup-debug build used `WRC4_GENERATED_OPT_LEVEL=0`; current performance runs
+use `macos-performance` with level 2, inline guest memory and TSO enabled.
 The executable and logs remain ignored.
 
 The November 17 checkpoint passes DLL and EXE CRT startup, reaches WinMain,
@@ -115,7 +181,9 @@ real XACT3.7 and XAudio2.7 COM engines. FACT initialization returns success usin
 the original 2,130-byte global settings. The original custom effects' public
 LockForProcess and enabled Process methods now execute successfully through the
 guest32 FAPO adapter. This fixes the earlier failed custom effect chain and the
-resulting missing DSP-line/null RMS lookup; no effect is bypassed.
+resulting missing DSP-line/null RMS lookup. Later race diagnostics exposed a
+separate FACT cue-routing bypass described above; successful effect callbacks
+alone did not prove that those effects received the intended wave audio.
 
 Selective complete-function relifting resolved the original archive-inflate and
 later computed-switch failures without bypassing their guest logic. Additional

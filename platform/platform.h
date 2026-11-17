@@ -34,12 +34,11 @@ void* metal_layer(Window w);
 // Display size in pixels, for GetSystemMetrics / EnumDisplaySettings.
 void display_size(int* width, int* height);
 
-// The modes offered to the game (its Resolution menu): the display's native
-// pixel size scaled by the render-scale factors, smallest first. Below 1 the
-// frame is upscaled (MetalFX when enabled), above 1 it is supersampled.
+// Absolute render modes offered to the original game, including standard
+// 720p/1080p/1440p choices and the host's supported pixel modes, smallest first.
 struct DisplayMode {
     uint32_t width, height, refresh;
-    float scale;
+    float scale; // 1 identifies the desktop mode; 0 is an absolute-size choice.
 };
 const std::vector<DisplayMode>& display_modes();
 

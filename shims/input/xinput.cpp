@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
+#include <fstream>
+#include <filesystem>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -202,6 +205,54 @@ void apply_script(PadState& s) {
     }
 }
 
+// Optional developer test channel. An atomically replaced, bounded text file
+// contains "sequence input[+input...] hold-seconds". Each new sequence is
+// consumed once, so a slow poll cannot leave a button held indefinitely.
+void apply_command(PadState& s) {
+    static const char* path = std::getenv("WRC4_INPUT_COMMAND_FILE");
+    if (!path) return;
+    static Uint64 checked = 0, started = 0;
+    static uint64_t previous = 0;
+    static bool consumed = false;
+    static bool seen_file = false;
+    static std::filesystem::file_time_type modified{};
+    static std::vector<ScriptStep> active;
+    const Uint64 now = SDL_GetTicksNS();
+    if (!checked || now - checked >= 10000000) {
+        checked = now;
+        std::error_code error;
+        const auto stamp = std::filesystem::last_write_time(path, error);
+        if (!error && (!seen_file || stamp != modified)) {
+            modified = stamp; seen_file = true;
+            std::ifstream in(path, std::ios::binary);
+            char bytes[4097];
+            in.read(bytes, sizeof bytes);
+            const auto count = in.gcount();
+            if (count > 0 && count <= 4096) {
+                std::stringstream command(std::string(bytes, size_t(count)));
+                uint64_t sequence;
+                std::string inputs;
+                double hold = 0.15;
+                if (command >> sequence >> inputs >> hold; command && std::isfinite(hold) && hold > 0 && hold <= 60 &&
+                    (!consumed || sequence != previous)) {
+                    active = parse_script(("0 " + inputs + " " + std::to_string(hold)).c_str());
+                    previous = sequence; consumed = true; started = now;
+                    rt::log("input command: %llu %s %.3f", (unsigned long long)sequence, inputs.c_str(), hold);
+                }
+            }
+        }
+    }
+    for (const auto& st : active) {
+        if (double(now - started) / 1e9 >= st.hold) continue;
+        s.buttons |= st.pad.buttons;
+        s.lt = std::max(s.lt, st.pad.lt); s.rt = std::max(s.rt, st.pad.rt);
+        if (st.pad.lx) s.lx = st.pad.lx;
+        if (st.pad.ly) s.ly = st.pad.ly;
+        if (st.pad.rx) s.rx = st.pad.rx;
+        if (st.pad.ry) s.ry = st.pad.ry;
+    }
+}
+
 }  // namespace
 
 STDCALL_ORD(xinput1_3, 2, 2) {  // XInputGetState(index, XINPUT_STATE*)
@@ -243,7 +294,7 @@ STDCALL_ORD(xinput1_3, 2, 2) {  // XInputGetState(index, XINPUT_STATE*)
         s.buttons &= ~dump_buttons;
     }
 #endif
-    if (idx == 0) apply_script(s);
+    if (idx == 0) { apply_script(s); apply_command(s); }
     if (!g_enabled) s = PadState{};
     if (!(s == g_last[idx])) {
         g_last[idx] = s;

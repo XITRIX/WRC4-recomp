@@ -61,5 +61,6 @@
       "end": "0x00C247DF",
       "reason": "Related asset map-search loop with unsigned bound 22, byte map 0x00C247C8..0x00C247DF and six-entry table 0x00C247B0. Keep switch destinations and loop continuations inside the verified SEH function."
     }
-  ]
+  ],
+  "full_discovery_entries": "guarded-switches.txt"
 }

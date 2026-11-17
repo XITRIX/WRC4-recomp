@@ -26,6 +26,8 @@ public:
     Decoder& operator=(const Decoder&) = delete;
     bool open(std::string path, std::string& error);
     // False with an empty error means EOF; a nonempty error describes failure.
+    // Active tracks are merged by presentation timestamp with bounded decoded
+    // lookahead, avoiding ASF interleave delays in clock-paced consumers.
     bool next(Frame& frame, std::string& error);
     bool seek(double seconds, std::string& error);
     int width() const noexcept;

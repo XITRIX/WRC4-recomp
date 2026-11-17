@@ -7,18 +7,33 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 tools/project/audit_repo.py
       - run: python3 -m unittest discover -s tests/project -v
+      - run: python3 tests/project/test_faudio_patch.py --fetch -v
+      - run: python3 tests/native_audio/run_diagnostics.py
       - run: python3 tools/scripts/test_switch2_tools.py
       - run: python3 tests/d3d9_staging/run.py
-      - run: brew install cmake ninja
+      - run: python3 tests/d3dx9/run_surface_upload.py
+      - run: python3 tests/video/test_present_timing.py
+      - run: brew install cmake ninja sdl3
       - run: cmake --preset host-tools && cmake --build --preset host-tools
       - run: python3 tools/recomp/tests/module_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/xadd_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/mmx_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/call_flags_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/reloc_entries_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/supplement_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/stripped_switch_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/replacement_loop_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/full_graft_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/guard_transport_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/switch_census_smoke.py
       - run: python3 tools/recomp/tests/import_thunks_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/thin_callbacks_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/immediate_callbacks_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/entry_precedence_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/byte_switch_smoke.py build/host-tools/tools/recomp/recomp
       - run: cmake -S tests/modules -B build/module-tests -G Ninja && cmake --build build/module-tests && ctest --test-dir build/module-tests --output-on-failure
+      - run: cmake -S tests/profile -B build/profile-tests -G Ninja && cmake --build build/profile-tests && ctest --test-dir build/profile-tests --output-on-failure
+      - run: cmake -S tests/display_modes -B build/display-mode-tests -G Ninja && cmake --build build/display-mode-tests && ctest --test-dir build/display-mode-tests --output-on-failure
+      - run: cmake -S tests/win32 -B build/win32-tests -G Ninja && cmake --build build/win32-tests && ctest --test-dir build/win32-tests --output-on-failure
+      - run: cmake -S tests/win32_user32 -B build/user32-tests -G Ninja && cmake --build build/user32-tests && ctest --test-dir build/user32-tests --output-on-failure
+      - run: cmake -S tests/xinput -B build/xinput-tests -G Ninja && cmake --build build/xinput-tests && ctest --test-dir build/xinput-tests --output-on-failure

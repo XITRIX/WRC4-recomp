@@ -172,6 +172,20 @@ bool write_report(const PeImage& img, const Disasm& dis, const Discovery& disc,
             << (f.ret_pop >= 0xFFFFFFFE ? -1 : int(f.ret_pop)) << ',' << f.has_indirect_jump << ','
             << f.has_invalid << ',' << f.callees.size() << '\n';
     }
+
+    // Machine-readable finite-switch owners for reproducible selective lifts.
+    // An address range alone is not a function extent: shared/overlapping CFGs
+    // retain their distinct entries in this report.
+    std::ofstream switches(out_dir + "/switches.csv");
+    if (!switches) { error = "cannot write switches.csv in " + out_dir; return false; }
+    switches << "owner,dispatch,table,cases\n";
+    for (const auto& [address, function] : disc.functions())
+        for (const auto& [start, block] : function.blocks) {
+            if (block.kind != BlockEnd::JumpTable) continue;
+            const auto table = disc.jump_tables().lower_bound(block.start);
+            if (table != disc.jump_tables().end() && table->first < block.end)
+                switches << hex(address) << ',' << hex(table->first) << ',' << hex(table->second.table) << ',' << table->second.targets.size() << '\n';
+        }
     return true;
 }
 

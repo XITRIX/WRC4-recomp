@@ -41,6 +41,30 @@ addresses. The synthetic preferred allocator exercises the production graph's
 ownership contract; it does not substitute for auditing the game's own allocator
 or D3D9 staging lifetimes.
 
-The separate `wmv_decode_test.cpp` exercises the decoder through full EOF,
-conversion, PCM flush, seek, move and error cases. Both checks require the local
-original media and must not upload or copy it into the repository.
+`python3 tests/video/run_decoder.py` exercises the production decoder through
+complete MENUBKG, MENUBKG2, MENUBKG3 and INTRO playback, conversion, PCM flush, seek, move
+and error cases. It checks video lag behind prior audio PTS as well as each track: ASF packet
+interleaving can otherwise return future audio before older video, creating
+hundreds of milliseconds of head-of-line delay in a clock-paced player. The
+decoder merges decoded track heads by PTS with bounded lookahead; it preserves
+all frames and drains codec/resampler tails at EOF. The graph also checks that
+calling Run again while already running preserves the clock's position.
+
+The renderer check tries top-down RGB32 first, verifies every first-frame row
+against the decoder, and runs again with a sink rejecting negative height to
+exercise bottom-up fallback. Both checks require local original media and must
+not upload or copy it into the repository.
+
+`python3 tests/video/run_decoder_bench.py --frames 600` measures unpaced host
+decode/conversion and copies, and reports timestamp-order delay. It does not
+measure guest rendering, GPU transfer or physical display smoothness. Enable
+`WRC4_VIDEO_PROFILE=1` for graph decode/setup/GetBuffer/copy/Receive and scheduling
+statistics during a native run. `late` counts delivery more than one source-frame
+duration behind its PTS; `burstGaps` counts consecutive non-discontinuous delivery
+gaps shorter than half a source frame. `audioQueueMax` reports queued stereo PCM,
+not proof of audible playback. Profile output is opt-in and stays in local logs.
+
+`python3 tests/video/test_present_timing.py` checks actual concurrent telemetry
+tokens, CSV records and stream-aware frame-time summaries without a native game.
+`tools/frame_times.py` requires `--device`/`--thread` selection when multiple
+Present streams remain; incomplete final records from killed runs are ignored.

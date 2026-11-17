@@ -21,6 +21,7 @@ namespace {
 std::atomic<bool> g_initialized{false};
 std::vector<uint32_t> g_attach_order;
 ImportResolver g_import_resolver = nullptr;
+ImportResolver g_guest_export_resolver = nullptr;
 // The lock covers both the flag and dispatch: after suppression returns, another
 // thread cannot begin a new callout for that DLL. Reentrant DLL callbacks may
 // call DisableThreadLibraryCalls themselves, as permitted during DLL startup.
@@ -122,6 +123,7 @@ void tls_callbacks(X86* cpu, const RecompModule& module, uint32_t reason) {
 }  // namespace
 
 void set_import_resolver(ImportResolver resolver) { g_import_resolver = resolver; }
+void set_guest_export_resolver(ImportResolver resolver) { g_guest_export_resolver = resolver; }
 
 uint32_t thunk_for_import(uint32_t index) { return kThunkBase + index * 16; }
 
@@ -140,6 +142,23 @@ uint32_t guest_module_export(uint32_t base, const char* name, uint16_t ordinal) 
         }
     }
     return 0;
+}
+
+uint32_t resolve_guest_module_export(uint32_t base, const char* name, uint16_t ordinal) {
+    const uint32_t original = guest_module_export(base, name, ordinal);
+    if (!original || !g_guest_export_resolver) return original;
+    for (uint32_t i = 0; i < recomp_module_count; ++i) {
+        const auto& module = recomp_modules[i];
+        if (module.image->image_base != base) continue;
+        for (uint32_t j = 0; j < module.export_count; ++j) {
+            const auto& entry = module.exports[j];
+            if (name ? (entry.name && std::strcmp(entry.name, name) == 0) : entry.ordinal == ordinal) {
+                const uint32_t native = g_guest_export_resolver(module.name, entry.name, entry.ordinal);
+                return native ? native : original;
+            }
+        }
+    }
+    return original;
 }
 
 bool load_image(const std::string& exe_path, std::string& error) {
@@ -184,7 +203,7 @@ bool load_image(const std::string& exe_path, std::string& error) {
             const int dependency = module_index(imp.dll);
             uint32_t target = 0;
             if (dependency >= 0) {
-                target = guest_module_export(recomp_modules[dependency].image->image_base,
+                target = resolve_guest_module_export(recomp_modules[dependency].image->image_base,
                                              imp.name && *imp.name ? imp.name : nullptr, imp.ordinal);
                 if (!target) { error = std::string(module.name) + ": unresolved guest import " + imp.dll + "!" + imp.name; return false; }
             } else {
