@@ -1,6 +1,8 @@
 // Synthetic PE32 inputs exercise the real loader, dispatcher and guest thread TLS.
 // Contains no game executable, asset, address, hash or generated game code.
 #include "recomp/host.h"
+#include "recomp/thread_scheduling.h"
+#include "recomp/thread_priority.h"
 #include "recomp/sha256.h"
 #include <algorithm>
 #include <array>
@@ -18,6 +20,10 @@
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <pthread.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 namespace {
 constexpr uint32_t bases[] = {0x00400000, 0x10000000, 0x20000000};
@@ -29,6 +35,10 @@ std::vector<std::pair<uint32_t,uint32_t>> events;
 bool fail_attach = false;
 uint32_t main_blocks[3];
 std::string scenario;
+std::mutex diagnostic_mutex;
+std::vector<std::string> diagnostics;
+std::promise<void> priority_started,priority_continue;
+std::future<void> priority_continue_signal=priority_continue.get_future();
 
 void record(X86* cpu, uint32_t id, bool dll) {
     const uint32_t reason = rd32(cpu->esp + 8);
@@ -61,6 +71,23 @@ void b_entry(X86* cpu) {
     record(cpu, 5, true);
 }
 void worker(X86* cpu) {
+#if defined(__APPLE__)
+    if(scenario=="thread-priority") {
+        int32_t priority=99;assert(!rt::get_thread_priority(rt::current_thread_id(),priority)&&priority==1);
+#if defined(__APPLE__)
+        qos_class_t qos=QOS_CLASS_UNSPECIFIED;int relative=0;
+        assert(!pthread_get_qos_class_np(pthread_self(),&qos,&relative));
+        assert(qos==QOS_CLASS_USER_INITIATED&&relative==-1);
+#endif
+        priority_started.set_value();priority_continue_signal.wait();
+        rt::apply_pending_thread_priority();
+        assert(!rt::get_thread_priority(rt::current_thread_id(),priority)&&priority==2);
+#if defined(__APPLE__)
+        assert(!pthread_get_qos_class_np(pthread_self(),&qos,&relative));
+        assert(qos==QOS_CLASS_USER_INITIATED&&relative==0);
+#endif
+    }
+#endif
     const uint32_t vec = rd32(cpu->fs_base + 0x2C);
     for (uint32_t i = 0; i < 3; ++i) {
         const uint32_t block = rd32(vec + 4 * i);
@@ -129,13 +156,18 @@ const uint32_t recomp_module_count = 3;
 void recomp_resume_at(uint32_t) {}
 }
 namespace rt {
-void log(const char*, ...) {}
+void log(const char* format, ...) {
+    if(scenario!="thread-scheduling")return;
+    char message[2048];va_list args;va_start(args,format);vsnprintf(message,sizeof message,format,args);va_end(args);
+    std::lock_guard lock(diagnostic_mutex);diagnostics.emplace_back(message);
+}
 [[noreturn]] void fatal(const char* format, ...) {
     va_list args;va_start(args,format);vfprintf(stderr,format,args);va_end(args);std::abort();
 }
 }
 int main(int argc,char** argv) {
     assert(argc==2);scenario=argv[1];fail_attach=scenario=="attach-failure";
+    if(scenario=="thread-scheduling")setenv("WRC4_LOG_THREAD_SCHEDULING","1",1);
     char pattern[]="/tmp/wrc4-modules-XXXXXX";
     const char* temp=mkdtemp(pattern); assert(temp);
     const std::filesystem::path dir(temp);
@@ -212,13 +244,139 @@ int main(int argc,char** argv) {
             }
             for(uint32_t i=0;i<3;++i)if(main_blocks[i])wr32(main_blocks[i],0xDEADBEEF);
             std::promise<uint32_t> done;auto completed=done.get_future();
-            rt::start_thread(bases[0]+0x1010,0,0,false,[&](uint32_t code){done.set_value(code);});
+            const bool scheduling=scenario=="thread-scheduling";
+            bool priority_testing=scenario=="thread-priority";
+#if !defined(__APPLE__)
+            if(priority_testing){
+                assert(rt::set_thread_priority(rt::current_thread_id(),1)==50);
+                priority_testing=false; // Unsupported backends must not claim native success.
+            }
+#endif
+            int policy_before=0; sched_param priority_before{};
+            assert(!pthread_getschedparam(pthread_self(),&policy_before,&priority_before));
+#if defined(__APPLE__)
+            qos_class_t qos_before=QOS_CLASS_UNSPECIFIED;int relative_before=0;
+            assert(!pthread_get_qos_class_np(pthread_self(),&qos_before,&relative_before));
+#endif
+            if(priority_testing){
+                int32_t accepted=99;
+                for(int32_t value:{-15,-2,-1,0,1,2}){
+                    assert(!rt::set_thread_priority(rt::current_thread_id(),value));
+                    assert(!rt::get_thread_priority(rt::current_thread_id(),accepted)&&accepted==value);
+#if defined(__APPLE__)
+                    qos_class_t qos=QOS_CLASS_UNSPECIFIED;int relative=0;
+                    assert(!pthread_get_qos_class_np(pthread_self(),&qos,&relative));
+                    const qos_class_t expected=value==-15?QOS_CLASS_BACKGROUND:value<0?QOS_CLASS_UTILITY:value>0?QOS_CLASS_USER_INITIATED:QOS_CLASS_DEFAULT;
+                    assert(qos==expected&&relative==((value==-2||value==1)?-1:0));
+#endif
+                }
+                assert(rt::set_thread_priority(rt::current_thread_id(),99)==87);
+                assert(rt::set_thread_priority(rt::current_thread_id(),15)==50);
+                assert(rt::set_thread_priority(rt::current_thread_id(),0x10000)==50);
+                assert(rt::set_thread_priority(0xDEAD,0)==6);
+                assert(rt::get_thread_priority(0xDEAD,accepted)==6);
+                assert(!rt::set_thread_priority(rt::current_thread_id(),0));
+#if defined(__APPLE__)
+                // Restore the caller's genuine requested QoS, including any
+                // ambient class chosen by the test runner, before proceeding.
+                assert(!pthread_set_qos_class_self_np(qos_before,relative_before));
+#endif
+            }
+            const auto child=rt::start_thread(bases[0]+0x1010,0,0,scheduling||priority_testing,[&](uint32_t code){done.set_value(code);});
+            if(scheduling){
+                assert(completed.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout);
+                rt::trace_thread_scheduling(child,"SetThreadPriority",1,0x12345678,0x1000);
+                assert(rt::resume_thread(child)==1);
+            }
+            if(priority_testing){
+                int32_t accepted=99;
+                assert(!rt::set_thread_priority(child,1));
+                assert(!rt::get_thread_priority(child,accepted)&&accepted==1);
+                assert(rt::resume_thread(child)==1);
+                priority_started.get_future().get();
+                assert(!rt::set_thread_priority(child,2));
+                assert(!rt::get_thread_priority(child,accepted)&&accepted==2);
+                priority_continue.set_value();
+            }
             assert(completed.get()==42);
+            if(priority_testing){
+                int32_t accepted=99;
+                for(unsigned i=0;i<100&&rt::get_thread_priority(child,accepted)==0;++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                assert(rt::get_thread_priority(child,accepted)==6);
+                assert(rt::set_thread_priority(child,0)==6);
+            }
+            if(scheduling){
+                rt::trace_thread_scheduling(rt::current_thread_id(),"SetThreadPriority",2,0x12345679,0xFFFFFFFE);
+                rt::trace_thread_scheduling(0xDEAD,"GetThreadPriority",INT32_MIN,0,0xBAD);
+                int policy_after=0;sched_param priority_after{};
+                assert(!pthread_getschedparam(pthread_self(),&policy_after,&priority_after));
+                assert(policy_before==policy_after&&priority_before.sched_priority==priority_after.sched_priority);
+#if defined(__APPLE__)
+                qos_class_t qos_after=QOS_CLASS_UNSPECIFIED;int relative_after=0;
+                assert(!pthread_get_qos_class_np(pthread_self(),&qos_after,&relative_after));
+                assert(qos_before==qos_after&&relative_before==relative_after);
+#endif
+                bool main=false,entry=false,gate=false,request=false,unknown=false;
+                {std::lock_guard lock(diagnostic_mutex);
+                    for(const auto& line:diagnostics){
+                        main|=line.find("event=main-entry")!=std::string::npos;
+                        entry|=line.find("event=worker-entry")!=std::string::npos;
+                        gate|=line.find("event=after-suspended")!=std::string::npos&&line.find("last_requested_win=1")!=std::string::npos;
+                        request|=line.find("caller=12345678 handle=00001000")!=std::string::npos;
+                        unknown|=line.find("target=unknown")!=std::string::npos;
+                    }
+                }
+                assert(main&&entry&&gate&&request&&unknown);
+                for(unsigned i=0;i<300;++i)rt::trace_thread_scheduling(0,"GetThreadPriority",INT32_MIN);
+                // Saturated priority polling cannot hide a later entry, and
+                // request bookkeeping continues without more native queries.
+                rt::trace_thread_scheduling(rt::current_thread_id(),"SetThreadPriority",-1);
+                rt::trace_thread_scheduling(rt::current_thread_id(),"worker-entry",INT32_MIN);
+                {std::lock_guard lock(diagnostic_mutex);assert(std::count_if(diagnostics.begin(),diagnostics.end(),
+                    [](const std::string& line){return line.find("thread scheduling:")==0;})==133);
+                    assert(diagnostics.back().find("last_requested_win=-1")!=std::string::npos);}
+            }
             const std::vector<std::pair<uint32_t,uint32_t>> notifications = scenario=="disable-notifications" ?
                 std::vector<std::pair<uint32_t,uint32_t>>{{2,2},{3,2},{0,2},{0,3},{2,3},{3,3}} :
                 std::vector<std::pair<uint32_t,uint32_t>>{{4,2},{5,2},{2,2},{3,2},{0,2},{0,3},{2,3},{3,3},{4,3},{5,3}};
             assert(events.size()==expected.size()+notifications.size());
             assert(std::equal(notifications.begin(),notifications.end(),events.begin()+expected.size()));
+            if(scenario=="thread-priority") {
+                std::thread foreign_priority([] {
+#if defined(__APPLE__)
+                    qos_class_t original=QOS_CLASS_UNSPECIFIED;int original_relative=0;
+                    assert(!pthread_get_qos_class_np(pthread_self(),&original,&original_relative));
+                    // Model a high-priority host callback role. Guest NORMAL or
+                    // HIGHEST must not demote it to DEFAULT/USER_INITIATED.
+                    assert(!pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0));
+                    int policy_before=0;sched_param priority_before{};
+                    assert(!pthread_getschedparam(pthread_self(),&policy_before,&priority_before));
+#endif
+                    assert(!rt::current_cpu());rt::attach_foreign_thread();
+                    const uint32_t id=rt::current_thread_id();int32_t accepted=99;
+                    assert(!rt::get_thread_priority(id,accepted)&&accepted==0);
+                    for(int32_t request:{0,1,2,-1,-2,-15}) {
+                        assert(rt::set_thread_priority(id,request)==50);
+                        assert(!rt::get_thread_priority(id,accepted)&&accepted==0);
+                    }
+                    rt::apply_pending_thread_priority();
+#if defined(__APPLE__)
+                    qos_class_t after=QOS_CLASS_UNSPECIFIED;int relative=0;
+                    assert(!pthread_get_qos_class_np(pthread_self(),&after,&relative));
+                    assert(after==QOS_CLASS_USER_INTERACTIVE&&relative==0);
+                    int policy_after=0;sched_param priority_after{};
+                    assert(!pthread_getschedparam(pthread_self(),&policy_after,&priority_after));
+                    assert(policy_before==policy_after&&priority_before.sched_priority==priority_after.sched_priority);
+#endif
+                    rt::detach_foreign_thread();
+                    assert(rt::get_thread_priority(id,accepted)==6);
+#if defined(__APPLE__)
+                    assert(!pthread_set_qos_class_self_np(original,original_relative));
+#endif
+                });
+                foreign_priority.join();
+            }
             if(scenario=="foreign-thread") {
                 assert(rt::attach_foreign_thread()==cpu);
                 rt::detach_foreign_thread();assert(rt::current_cpu()==cpu);

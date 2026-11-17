@@ -13,6 +13,10 @@ namespace {
 thread_local uint32_t teb = 0;
 thread_local uint32_t tid = 0;
 std::atomic<uint32_t> next_tid{1};
+std::atomic<unsigned> scheduling_traces{0};
+uint32_t scheduling_target=0;
+int32_t scheduling_request=0;
+int32_t accepted_priority=0;
 X86 cpu_for_thread() {
     if (!tid) tid = next_tid++;
     if (!teb) teb = rt::vm_alloc(0, 0x1000, true);
@@ -42,9 +46,23 @@ namespace rt {
 uint32_t current_teb() { return teb; }
 uint32_t current_thread_id() { return tid; }
 void log(const char*, ...) {}
+void set_guest_export_resolver(ImportResolver) {}
 [[noreturn]] void fatal(const char*, ...) { std::abort(); }
 uint32_t start_thread(uint32_t,uint32_t,uint32_t,bool,std::function<void(uint32_t)>) { std::abort(); }
 int resume_thread(uint32_t) { std::abort(); }
+void trace_thread_scheduling(uint32_t id,const char*,int32_t request,uint32_t,uint32_t) {
+    scheduling_target=id;scheduling_request=request;++scheduling_traces;
+}
+uint32_t set_thread_priority(uint32_t id,int32_t priority) {
+    if(id!=tid)return 6;
+    if(priority!=0&&priority!=-1&&priority!=1)return 87;
+    accepted_priority=priority;return 0;
+}
+uint32_t get_thread_priority(uint32_t id,int32_t& priority) {
+    if(id!=tid)return 6;
+    priority=accepted_priority;return 0;
+}
+void apply_pending_thread_priority() {}
 [[noreturn]] void exit_current_thread(uint32_t) { std::abort(); }
 void raise_exception(X86*,uint32_t,uint32_t,uint32_t,uint32_t) { std::abort(); }
 void rtl_unwind(X86*,uint32_t,uint32_t,uint32_t) { std::abort(); }
@@ -53,6 +71,17 @@ void rtl_unwind(X86*,uint32_t,uint32_t,uint32_t) { std::abort(); }
 int main() {
     assert(rt::mem_init());
     X86 cpu=cpu_for_thread();
+    shim::set_last_error(1234);
+    assert(call(cpu,"SetThreadPriority",{shim::kCurrentThread,uint32_t(-1)})==1);
+    assert(scheduling_target==tid&&scheduling_request==-1&&shim::last_error()==1234);
+    assert(call(cpu,"GetThreadPriority",{shim::kCurrentThread})==uint32_t(-1));
+    assert(scheduling_target==tid&&scheduling_request==INT32_MIN&&shim::last_error()==1234);
+    assert(!call(cpu,"SetThreadPriority",{0xBAD,2})&&scheduling_target==0&&shim::last_error()==6);
+    assert(call(cpu,"GetThreadPriority",{0xBAD})==0x7FFFFFFF&&scheduling_target==0&&shim::last_error()==6);
+    assert(!call(cpu,"SetThreadPriority",{shim::kCurrentThread,99})&&shim::last_error()==87);
+    assert(scheduling_traces==5);
+    shim::set_last_error(1234);assert(call(cpu,"SetThreadPriority",{shim::kCurrentThread,0}));
+    assert(call(cpu,"GetThreadPriority",{shim::kCurrentThread})==0&&shim::last_error()==1234);
     const uint32_t output=rt::heap_alloc(128,true);
     const uint32_t heap=call(cpu,"GetProcessHeap",{});
     wr32(output,0xCAFEBABE);

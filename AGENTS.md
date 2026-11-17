@@ -52,10 +52,13 @@ value edits. Actual Quick Stage driving is captured under
 game's processing buses; the tracked backend patch now routes them correctly.
 All seven original volume sliders are at two bars for testing. Fresh driving
 PCM has peak 0.5804, RMS 0.0984, no over-range/nonfinite samples. The user explicitly
-approved restoring speaker audio for a short listening test; subjective audio
-validation remains pending. Use both `SDL_AUDIO_DRIVER=dummy` and
+approved restoring speaker audio for a short listening test and confirms the
+volume is good; engine-sound authenticity remains uncertain. Use both `SDL_AUDIO_DRIVER=dummy` and
 `SDL_AUDIODRIVER=dummy` for further unverified-gain diagnostics.
-Native pipeline compilation still causes long frame stalls. Clocks and the
+Conservative async pipeline compilation is now enabled by default on macOS.
+A completed cold Sweden stage has no user-observed long freezes or missing
+geometry; smaller CPU-side frame tails still need clean measurements. Gamma
+Correction and pause Camera settings also open. Clocks and the
 unchanged original engine timer track wall time; do not rescale them to hide
 presentation stalls. Real inactive-window throttling is intentional.
 
@@ -67,7 +70,7 @@ preserving guest register/flag semantics. Current metadata records the
 151,774-function base plus 560 supplemental functions (3,792 instructions),
 with 396 main-module bodies replaced across 124 copied chunks and 104 D3DX9
 bodies across five copied chunks. Function-table counts are discovery metadata,
-not executed coverage. Complete pause/replay settings, correct audio, stable
+not executed coverage. Ancillary replay controls, engine-sound authenticity, sustained stable
 frame pacing and Apple mobile/Switch hardware remain unvalidated.
 
 Verify named and ordinal API signatures against the actual guest ABI. In

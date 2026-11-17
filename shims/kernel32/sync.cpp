@@ -19,6 +19,8 @@
 #include <vector>
 
 #include "../shim.h"
+#include "recomp/thread_scheduling.h"
+#include "recomp/thread_priority.h"
 
 using namespace shim;
 using Clock = std::chrono::steady_clock;
@@ -163,6 +165,7 @@ uint32_t open_waitable(uint32_t name_ptr, bool wide, Kind kind) {
 }
 
 uint32_t wait_handles(const std::vector<uint32_t>& hs, bool all, uint32_t timeout_ms) {
+    rt::apply_pending_thread_priority();
     if (hs.empty() || hs.size() > 64) { set_last_error(ERROR_INVALID_PARAMETER); return WAIT_FAILED; }
     std::vector<std::shared_ptr<Waitable>> objs;
     std::unordered_set<uint32_t> handles;
@@ -216,6 +219,7 @@ uint32_t wait_handles(const std::vector<uint32_t>& hs, bool all, uint32_t timeou
         }
         if (wake == Clock::time_point::max()) self.cv.wait(lk);
         else self.cv.wait_until(lk, wake);
+        rt::apply_pending_thread_priority();
     }
 }
 
@@ -363,12 +367,14 @@ STDCALL(kernel32, WaitForMultipleObjectsEx, 5) {
     return wait_handles(handles, a[2] != 0, a[3]);
 }
 STDCALL(kernel32, Sleep, 1) {
+    rt::apply_pending_thread_priority();
     if (a[0] == 0) std::this_thread::yield();
     else std::this_thread::sleep_for(std::chrono::milliseconds(a[0]));
     if (log_waits() && a[0] >= 50) rt::log("t%u Sleep(%u) [from %08X]", rt::current_thread_id(), a[0], rd32(c->esp));
     return 0;
 }
 STDCALL(kernel32, SleepEx, 2) {
+    rt::apply_pending_thread_priority();
     if (!a[0]) std::this_thread::yield();
     else std::this_thread::sleep_for(std::chrono::milliseconds(a[0]));
     return 0;
@@ -501,6 +507,31 @@ STDCALL(kernel32, GetExitCodeThread, 2) {
 STDCALL(kernel32, ExitThread, 1) { rt::exit_current_thread(a[0]); }
 STDCALL(kernel32, GetCurrentThreadId, 0) { return rt::current_thread_id(); }
 STDCALL(kernel32, GetCurrentThread, 0) { return kCurrentThread; }
+STDCALL(kernel32, SetThreadPriority, 2) {
+    uint32_t id = 0;
+    if (a[0] == kCurrentThread) id = rt::current_thread_id();
+    else if (auto target = handle_as<ThreadObj>(a[0])) {
+        std::lock_guard lk(g_wmu);
+        if(!target->done)id = target->id;
+    }
+    const uint32_t error=rt::set_thread_priority(id,int32_t(a[1]));
+    rt::trace_thread_scheduling(id, "SetThreadPriority", int32_t(a[1]), rd32(c->esp), a[0]);
+    if(error){set_last_error(error);return 0;}
+    return 1;
+}
+STDCALL(kernel32, GetThreadPriority, 1) {
+    uint32_t id = 0;
+    if (a[0] == kCurrentThread) id = rt::current_thread_id();
+    else if (auto target = handle_as<ThreadObj>(a[0])) {
+        std::lock_guard lk(g_wmu);
+        if(!target->done)id = target->id;
+    }
+    int32_t priority=0;
+    const uint32_t error=rt::get_thread_priority(id,priority);
+    rt::trace_thread_scheduling(id, "GetThreadPriority", INT32_MIN, rd32(c->esp), a[0]);
+    if(error){set_last_error(error);return 0x7FFFFFFF;}
+    return uint32_t(priority);
+}
 
 // ---- critical sections ----
 STDCALL(kernel32, InitializeCriticalSection, 1) {

@@ -7,18 +7,29 @@
 # Platforms: macos, iphoneos, iphonesimulator. Each has its own output and work
 # folders, so several can build at the same time.
 # Needs build_deps.sh first: DXVK compiles against SDL3's headers from build/deps.
-# Usage: build_graphics.sh [platform ...]   (default: macos)
+# Usage: build_graphics.sh [--dxvk-only] [platform ...]   (default: macos)
+# WRC4_GRAPHICS_BUILD_SUFFIX isolates outputs (e.g. -async); WRC4_DEPS_PREFIX
+# selects an existing SDL3 prefix; WRC4_BUILD_JOBS defaults to two.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 MIN_IOS=16.0
 
-tools/scripts/prepare_sources.sh
+DXVK_ONLY=0
+if [ "${1:-}" = "--dxvk-only" ]; then
+    DXVK_ONLY=1
+    shift
+    tools/scripts/prepare_sources.sh --dxvk-only
+else
+    tools/scripts/prepare_sources.sh
+fi
+BUILD_SUFFIX=${WRC4_GRAPHICS_BUILD_SUFFIX:-}
+case "$BUILD_SUFFIX" in *[!a-zA-Z0-9_-]*) echo "invalid build suffix" >&2; exit 1 ;; esac
 
 for PLATFORM in ${*:-macos}; do
-    tools/scripts/build_moltenvk.sh "$PLATFORM"
+    [ "$DXVK_ONLY" = 1 ] || tools/scripts/build_moltenvk.sh "$PLATFORM"
 
-    BLD=$ROOT/build/dxvk/$PLATFORM
+    BLD=$ROOT/build/dxvk/$PLATFORM$BUILD_SUFFIX
     MESON_ARGS=(--buildtype=release -Denable_dxgi=false -Denable_d3d8=false -Denable_d3d10=false
         -Denable_d3d11=false -Denable_d3d9=true -Dnative_sdl3=enabled -Dnative_sdl2=disabled -Dnative_glfw=disabled)
     case $PLATFORM in
@@ -29,7 +40,8 @@ for PLATFORM in ${*:-macos}; do
                 *) TRIPLE=arm64-apple-ios$MIN_IOS-simulator XSDK=iphonesimulator ;;
             esac
             SYSROOT=$(xcrun --sdk "$XSDK" --show-sdk-path)
-            CROSS=$ROOT/build/dxvk/$PLATFORM.cross
+            CROSS=$ROOT/build/dxvk/$PLATFORM$BUILD_SUFFIX.cross
+            DEPS_PREFIX=${WRC4_DEPS_PREFIX:-$ROOT/build/deps/$PLATFORM}
             mkdir -p "$ROOT/build/dxvk"
             cat > "$CROSS.new" <<EOF
 [binaries]
@@ -42,7 +54,7 @@ pkg-config = 'pkg-config'
 
 [properties]
 needs_exe_wrapper = true
-pkg_config_libdir = '$ROOT/build/deps/$PLATFORM/lib/pkgconfig'
+pkg_config_libdir = '$DEPS_PREFIX/lib/pkgconfig'
 
 [host_machine]
 system = 'darwin'
@@ -57,10 +69,15 @@ EOF
             ;;
         *) echo "unknown platform $PLATFORM" >&2; exit 1 ;;
     esac
-    [ -d "$BLD" ] || (cd build/src/dxvk && meson setup "$BLD" "${MESON_ARGS[@]}")
-    ninja -C "$BLD"
+    [ -f "$BLD/meson-private/coredata.dat" ] || (cd build/src/dxvk && meson setup "$BLD" "${MESON_ARGS[@]}")
+    ninja -C "$BLD" -j "${WRC4_BUILD_JOBS:-2}"
     # One archive for the app: d3d9 plus every internal static library it uses.
-    find "$BLD" -name '*.a' ! -path "$BLD/libdxvk_d3d9.a" -print0 | xargs -0 libtool -static -no_warning_for_no_symbols \
-        -o "$BLD/libdxvk_d3d9.a" 2> >(grep -v "same member name" >&2)
+    MERGE_LOG=$BLD/libtool-merge.log
+    if ! find "$BLD" -name '*.a' ! -path "$BLD/libdxvk_d3d9.a" -print0 | xargs -0 libtool -static -no_warning_for_no_symbols \
+        -o "$BLD/libdxvk_d3d9.a" 2> "$MERGE_LOG"; then
+        cat "$MERGE_LOG" >&2
+        exit 1
+    fi
+    sed '/same member name/d' "$MERGE_LOG" >&2
     echo "DXVK ($PLATFORM): $BLD/libdxvk_d3d9.a"
 done

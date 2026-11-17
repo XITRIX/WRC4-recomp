@@ -362,8 +362,6 @@ STDCALL(kernel32, GetProcessAffinityMask, 3) {
 STDCALL(kernel32, SetProcessAffinityMask, 2) { return 1; }
 STDCALL(kernel32, SetThreadAffinityMask, 2) { return 1; }
 STDCALL(kernel32, SetThreadIdealProcessor, 2) { return 0; }
-STDCALL(kernel32, SetThreadPriority, 2) { return 1; }
-STDCALL(kernel32, GetThreadPriority, 1) { return 0; }
 STDCALL(kernel32, SetThreadExecutionState, 1) { return 0x80000000; }
 
 // ---- environment ----

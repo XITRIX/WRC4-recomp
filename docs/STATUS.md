@@ -34,17 +34,50 @@ speaker playback for a short listening test and confirmed the volume is good.
 Engine authenticity remains uncertain: the user described it as a little funny
 but possibly the original game's sound. No arbitrary backend master attenuation or clock rescaling is applied.
 
-A trial DXVK 60 FPS limit measured 59.86 average FPS over a capture-free
-35-second foreground drive, median 16.61 ms, p95 19.23 ms, p99 24.09 ms and
-39.55 ms maximum. This remains short of a smooth-frame-pacing claim. These
-smaller tails occur mainly outside native Present. First-use pipeline stalls
-are separately proven: one run logged 21 compiles totalling 8.4 seconds.
-Private pipeline caching/warmup is functional, but an exact car/stage restart
-comparison and broader first-use mitigation remain open. The user reports
-one-second video freezes while the car continues moving, making fast driving
-unplayable; a warmed cache or 60 FPS average does not satisfy that requirement.
-A native asynchronous pipeline prototype is being prepared and must be tested
-on a cold, unvisited track for both frame stalls and complete road/car rendering.
+The macOS app now enables conservative asynchronous first-use pipeline compilation
+and a 60 FPS limit when no explicit configuration overrides are supplied. The
+backend queues eligible repeated-target raster pipelines, skips pending draws,
+and retries on later application draws. Protected/new target passes remain
+synchronous. This policy can cause brief pop-in; it does not replay omitted draws
+or prove that arbitrary future scenes are complete. `DXVK_ASYNC_FIRST_USE=0`
+restores synchronous compilation. See the tracked DXVK patch documentation.
+
+Cold Sweden/Torsby testing started with only private settings/profile files and
+no local shader/pipeline cache. The user completed the 1.8 km stage in 1:28.93
+and reported **no long freezes or missing geometry**. Backbuffers show the car,
+road, trees, snow and shadows during driving; same-stage Restart also rendered.
+The run completed 85 queued pipelines, zero failures and 1,752 skipped draws.
+Some worker compilations exceeded one second without the previous video freeze.
+Protected loading passes still compiled synchronously before driving.
+Evidence: `build/evidence/cold-sweden-async/`.
+
+A capture-free 30-second interval in that race averaged 59.85 FPS, p99 21.96 ms,
+maximum 56.03 ms. The approximately 96-second race window averaged 59.44 FPS,
+p99 about 25.3 ms, maximum 101.46 ms. The largest real spike occurred outside
+native Present, without a capture or new compilation; it remains a pacing issue.
+That diagnostic also polled development command/capture files in Documents.
+A clean temporary-directory run without either polling channel is pending;
+do not attribute the remaining tails to shader compilation or scheduling alone.
+
+A second cold run verified the app defaults without async/config environment
+overrides: Monte Carlo preview, countdown and driving showed complete car/road
+geometry. It reached 99 queued/ready pipelines, zero failures and 2,520 skipped
+draws. Periodic GPU captures make this a visual test, not a clean FPS benchmark.
+The user manually confirmed Pause → Options → Gamma Correction opens. Distinct
+settings screens now exercised include Game, Control, HUD, Audio, pause Camera
+and Gamma; wheel-specific pages require actual wheel hardware. Evidence:
+`build/evidence/cold-default-fast-start/`.
+
+Windows thread-priority APIs now report real accepted state rather than invented
+success. On Apple, runtime-owned workers apply public QoS roles immediately on
+self-requests or cooperatively at entry/resume/wait boundaries. NORMAL is DEFAULT,
+BELOW_NORMAL/LOWEST use UTILITY, IDLE uses BACKGROUND, and positive roles use
+USER_INITIATED. Main/native callback threads receive no automatic boost. Adopted
+SDL/CoreAudio threads reject guest priority mutations to preserve host-managed
+roles. Invalid/finished handles and unsupported roles/platforms fail explicitly.
+Synthetic tests cover real Apple QoS changes/restoration, deferred/suspended
+requests, foreign role preservation, errors and stdcall behavior. This implements
+the observed API requests; it is not evidence that remaining frame tails are fixed.
 
 A foreground race thread sample identifies two public D3DX vector transforms
 on the critical worker path. Narrow native Coord/Normal overrides are built and
@@ -73,9 +106,9 @@ input advances startup and profile/tutorial prompts; the game writes a private
 fatal error, crash or reported stack imbalance.
 
 The earlier capture establishes the macOS menu milestone. Current work has
-advanced to driving; correct audible output, sustained frame pacing, complete
-pause/replay settings, full profile/save round trips and iOS/Switch hardware
-remain unvalidated.
+advanced to completed stages and settings checks. Sustained frame pacing across
+more tracks, engine-sound authenticity, ancillary replay controls, full profile/save
+round trips and iOS/Switch hardware remain unvalidated.
 
 The supplied Steam files are read locally and never tracked or uploaded.
 
@@ -318,12 +351,12 @@ subset of host checks without fetching or uploading proprietary inputs.
 
 ## Remaining work
 
-- Enter and complete a playable stage on macOS; validate stage graphics, physics,
-  controls, performance and longer sessions beyond the achieved main menu.
+- Broaden completed macOS stage testing beyond France, Mexico, Argentina, Sweden
+  and Monte Carlo; finish clean frame-pacing measurements and longer sessions.
 - Exercise additional D3DX9 effects and shader compiler paths beyond the movie
   texture transfers already observed.
-- Validate audible game output and further XAudio2.7/XACT3.7 behavior beyond
-  successful initialization, original effect callbacks and component PCM tests.
+- Compare engine sound against the original release and broaden XAudio2.7/XACT3.7
+  behavior testing beyond the corrected routing and accepted speaker volume.
 - Test physical controller input, broader menu interaction, profile reload and
   saving/restoring gameplay. Startup scripted input and a private profile write
   establish narrower behavior.

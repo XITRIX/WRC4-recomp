@@ -12,6 +12,9 @@
 // Lock/Unlock return guest-memory staging copies, since the game can only
 // address the 4 GB guest space.
 #include <d3d9.h>
+#if __has_include(<dxvk_async.h>)
+#include <dxvk_async.h>
+#endif
 #include "../input/touch_d3d9.h"
 
 #include <cstdlib>
@@ -1238,6 +1241,44 @@ std::string str_rect(uint32_t r) {
     return b;
 }
 
+void log_async_pipeline_stats(uint32_t frame) {
+#if defined(DXVK_NATIVE_ASYNC_PIPELINE_STATS)
+    static const bool enabled = std::getenv("WRC4_DXVK_ASYNC_PROFILE") != nullptr;
+    if (!enabled) return;
+    DxvkAsyncPipelineStats stats{};
+    static std::mutex mutex;
+    static uint64_t previous_pending = 0, previous_skipped = 0, previous_failed = 0;
+    static uint32_t stable_presents = 0;
+    bool report = false;
+    uint32_t stable = 0;
+    {
+        std::lock_guard lock(mutex);
+        if (!dxvkGetAsyncPipelineStats(&stats, sizeof stats) || stats.version != 1) return;
+        if (!stats.pending && !stats.failed && stats.skipped == previous_skipped) {
+            if (stable_presents != UINT32_MAX) ++stable_presents;
+        } else stable_presents = 0;
+        report = frame % 120 == 0 || (previous_pending && !stats.pending) || stats.failed != previous_failed;
+        stable = stable_presents;
+        previous_pending = stats.pending;
+        previous_skipped = stats.skipped;
+        previous_failed = stats.failed;
+    }
+    // These are independent atomic snapshots. Even a stable idle interval does
+    // not prove that earlier skipped offscreen draws were regenerated.
+    if (report) {
+        rt::log("d3d9: async pipelines pending=%llu ready=%llu skipped=%llu failed=%llu queued=%llu sync=%llu eligible=%llu history=%llu query=%llu sidefx=%llu gpl=%llu stablePresents=%u",
+                (unsigned long long)stats.pending, (unsigned long long)stats.ready,
+                (unsigned long long)stats.skipped, (unsigned long long)stats.failed,
+                (unsigned long long)stats.queued, (unsigned long long)stats.synchronousFallbacks,
+                (unsigned long long)stats.eligibleLookups, (unsigned long long)stats.historyFallbacks,
+                (unsigned long long)stats.queryFallbacks, (unsigned long long)stats.sideEffectFallbacks,
+                (unsigned long long)stats.gplFallbacks, stable);
+    }
+#else
+    (void)frame;
+#endif
+}
+
 void dev_present(X86* c) {
     platform::gpu_checkpoint();  // no GPU work while the app is in the background
     const Args a{c};
@@ -1312,6 +1353,7 @@ void dev_present(X86* c) {
                                             a.ptr<const RGNDATA>(4))
                             : D3DERR_INVALIDCALL;
     timing.end(timing_token,uint32_t(hr));
+    log_async_pipeline_stats(frame);
     c->eax = uint32_t(hr);
     c->esp += 4 * 6;
 }

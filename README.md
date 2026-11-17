@@ -6,8 +6,10 @@ The targets are **macOS ARM64, iOS ARM64, Nintendo Switch, and Switch 2**.
 The native ARM64 macOS build renders at 1920×1080, opens the four main Options
 pages and drives actual Quick Stage races. Menu video plays through the
 Metal-backed D3D9 renderer. The excessive race-audio gain was traced to
-missing cue routing and corrected; listening validation, native pipeline
-compilation stalls and complete pause/replay settings checks remain open. iOS and console hardware remain
+missing cue routing and corrected; the user confirms the restored volume is good.
+Conservative asynchronous pipeline compilation removes the reported long freezes
+in the tested cold Sweden race. Shorter frame-time tails remain under investigation.
+Pause camera settings and Gamma Correction also open. iOS and console hardware remain
 unvalidated. See [status](docs/STATUS.md) for evidence and current blockers.
 
 The local game stays in `WRC 4/` and is ignored in full. All lifted code,
@@ -61,7 +63,8 @@ component tests. Actual startup initializes FACT and runs the original guest
 XAPO effects, including enabled processing on an independently attached audio
 thread. The original renderer now receives decoder frames through its preferred
 sample allocator, and menu video continues after EOF/seek/restart. Audible game
-output now uses corrected cue routing; listening validation remains in progress.
+output now uses corrected cue routing and has passed a user volume check;
+engine-sound authenticity remains uncertain.
 Unsupported execution stops with diagnostics.
 See [status](docs/STATUS.md) for the evidence and remaining work.
 

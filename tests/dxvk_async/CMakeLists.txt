@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(dxvk_async_tests LANGUAGES CXX)
+set(DXVK_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../build/src/dxvk" CACHE PATH "Prepared patched DXVK source")
+find_package(Threads REQUIRED)
+add_executable(dxvk_async_state state_test.cpp)
+target_compile_features(dxvk_async_state PRIVATE cxx_std_17)
+target_include_directories(dxvk_async_state PRIVATE "${DXVK_SOURCE_DIR}/src/dxvk")
+target_link_libraries(dxvk_async_state PRIVATE Threads::Threads)
+# Assertions remain enabled even in release builds.
+target_compile_options(dxvk_async_state PRIVATE -UNDEBUG)
+enable_testing()
+add_test(NAME dxvk_async_state COMMAND dxvk_async_state)

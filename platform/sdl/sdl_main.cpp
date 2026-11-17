@@ -6,6 +6,9 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_metal.h>
+#if __has_include(<dxvk_async.h>)
+#include <dxvk_async.h>
+#endif
 #if defined(__SWITCH__)
 #include <switch.h>
 #endif
@@ -429,11 +432,18 @@ void translate(const SDL_Event& e) {
 // Without pipeline libraries on MoltenVK, DXVK compiles each new pipeline at
 // its first draw: a stutter. DXVK records every pipeline the game uses and
 // compiles the recorded ones on its worker threads at the next start. The
-// app ships a shader cache and pipeline list (next to the executable, or in
-// the iOS bundle); the shader cache is copied into the data directory because
-// DXVK opens it read-write. This device's own recording adds to the shipped one.
+// A locally supplied cache beside a loose executable can seed this private
+// recording. The WRC4 app packager includes no external shader caches.
 void setup_pipeline_warmup(const std::string& data) {
     namespace fs = std::filesystem;
+#if defined(SDL_PLATFORM_MACOS) && defined(DXVK_NATIVE_ASYNC_PIPELINE_STATS)
+    // Validated on native macOS: compile later first-use states on workers
+    // while preserving synchronous protected/query/one-shot render passes.
+    // Explicit environment configuration always wins, including async=0.
+    setenv("DXVK_ASYNC_FIRST_USE", "1", 0);
+    if (!std::getenv("DXVK_CONFIG") && !std::getenv("DXVK_CONFIG_FILE"))
+        setenv("DXVK_CONFIG", "d3d9.maxFrameRate = 60", 0);
+#endif
     setenv("DXVK_SHADER_CACHE_NAME", "wrc4", 0);
 #if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
     setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);

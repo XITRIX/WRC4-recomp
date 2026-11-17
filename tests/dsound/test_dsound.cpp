@@ -68,8 +68,13 @@ void recomp_resume_at(uint32_t) {std::abort();}
 namespace rt {
 uint32_t current_teb(){return test_teb;}uint32_t current_thread_id(){return 1;}
 void log(const char*,...){}[[noreturn]]void fatal(const char*,...){std::abort();}
+void set_guest_export_resolver(ImportResolver){}
 uint32_t start_thread(uint32_t,uint32_t,uint32_t,bool,std::function<void(uint32_t)>){std::abort();}
 int resume_thread(uint32_t){std::abort();}[[noreturn]]void exit_current_thread(uint32_t){std::abort();}
+void trace_thread_scheduling(uint32_t,const char*,int32_t,uint32_t,uint32_t){}
+uint32_t set_thread_priority(uint32_t,int32_t){return 50;}
+uint32_t get_thread_priority(uint32_t,int32_t&){return 50;}
+void apply_pending_thread_priority(){}
 void raise_exception(X86*,uint32_t,uint32_t,uint32_t,uint32_t){std::abort();}
 void rtl_unwind(X86*,uint32_t,uint32_t,uint32_t){std::abort();}
 }

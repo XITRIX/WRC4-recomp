@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--input-command-file',type=Path,help='live test commands: sequence input[+input] hold-seconds')
     parser.add_argument('--binary',type=Path,default=ROOT/'build/macos-arm64-release/wrc4')
     parser.add_argument('--data-dir',type=Path,default=ROOT/'build/run/data',help='private settings/cache directory; use a separate directory for cold-cache tests')
+    parser.add_argument('--log-file',type=Path,default=ROOT/'build/boot.log',help='native log destination; use a local temporary directory for clean pacing tests')
     parser.add_argument('--frame-times',action='store_true',help='record Present intervals in the private data directory')
     parser.add_argument('--screenshots',action='store_true')
     parser.add_argument('--screenshot-request-file',type=Path,help='capture one private backbuffer for each new integer in this file')
@@ -50,9 +51,9 @@ def main():
     else:
         for key in ('WRC4_SCREENSHOT_DIR','WRC4_SCREENSHOT_EVERY','WRC4_SCREENSHOT_COUNT','WRC4_SCREENSHOT_FROM'):
             env.pop(key,None)
-    path=ROOT/'build/boot.log'
+    path=args.log_file.resolve();path.parent.mkdir(parents=True,exist_ok=True)
     if path.exists():
-        history=ROOT/'build/boot-history';history.mkdir(parents=True,exist_ok=True)
+        history=path.parent/'boot-history';history.mkdir(parents=True,exist_ok=True)
         stamp=datetime.fromtimestamp(path.stat().st_mtime).strftime('%Y%m%d-%H%M%S-%f')
         shutil.copy2(path,history/f'{stamp}.log')
     with path.open('w') as log:
@@ -65,6 +66,7 @@ def main():
                     subprocess.run(['sample',str(proc.pid),'1','-file',str(ROOT/'build/native-threads.sample.txt')],stdout=log,stderr=subprocess.STDOUT,timeout=10)
             code=proc.wait(timeout=max(0.01,args.seconds-(time.monotonic()-started)))
         except subprocess.TimeoutExpired:code=124
+        except KeyboardInterrupt:code=130
         finally:
             if proc is not None and proc.poll() is None:proc.kill();proc.wait()
     print(f'Native exit {code}; log {path}')

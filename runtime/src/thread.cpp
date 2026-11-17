@@ -2,7 +2,13 @@
 // and a copy of the image's static TLS block.
 #include <pthread.h>
 #include <cstdio>
+#include <cstdlib>
 #include <setjmp.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#include <mach/mach.h>
+#include <mach/thread_info.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -12,6 +18,8 @@
 #include <unordered_map>
 
 #include "recomp/host.h"
+#include "recomp/thread_scheduling.h"
+#include "recomp/thread_priority.h"
 
 namespace rt {
 
@@ -26,10 +34,19 @@ struct Thread {
     std::mutex gate_mu;
     std::condition_variable gate_cv;
     int suspend_count = 0;
+    bool initially_suspended = false;
     jmp_buf exit_jmp;
     uint32_t exit_code = 0;
     bool foreign = false;
     bool detaching = false;
+    // Diagnostic-only fields, protected by g_mu. Finishing is published before
+    // native exit so a reader cannot query a dead/recycled pthread handle.
+    bool native_finished = false;
+    int32_t diagnostic_requested_priority = INT32_MIN;
+    int32_t accepted_priority = 0, applied_priority = 0;
+    bool priority_requested = false;
+    uint32_t priority_error = 0;
+    std::atomic<int32_t> pending_priority{INT32_MIN};
 };
 
 namespace {
@@ -124,10 +141,16 @@ void* thread_main(void* arg) {
         pthread_setname_np(pthread_self(), name);
 #endif
     }
+    apply_pending_thread_priority();
+    trace_thread_scheduling(t->id, "worker-entry", INT32_MIN);
     {
         std::unique_lock lk(t->gate_mu);
         t->gate_cv.wait(lk, [&] { return t->suspend_count <= 0; });
     }
+    // Resume may beat this thread to its gate. Always apply after the gate,
+    // including that race, before executing any DLL callback or guest entry.
+    apply_pending_thread_priority();
+    if(t->initially_suspended)trace_thread_scheduling(t->id,"after-suspended",INT32_MIN);
     if (setjmp(t->exit_jmp) == 0) {
         notify_modules(&t->cpu, 2);
         t->exit_code = invoke(&t->cpu, t->entry, {t->param}, true);
@@ -137,6 +160,7 @@ void* thread_main(void* arg) {
 #if defined(__SWITCH__)
     profile_unregister_thread();
 #endif
+    { std::lock_guard lk(g_mu); t->native_finished = true; }
     return nullptr;
 }
 
@@ -150,6 +174,8 @@ uint32_t current_teb() { return t_cur ? t_cur->teb : 0; }
 X86* create_main_thread() {
     Thread* t = make_thread(recomp_image_info.image_size ? (2u << 20) : (1u << 20));
     t_cur = t;
+    t->host = pthread_self();
+    trace_thread_scheduling(t->id, "main-entry", INT32_MIN);
 #if defined(__SWITCH__)
     profile_register_thread(recomp_image_info.entry, t->id);
 #endif
@@ -196,6 +222,12 @@ uint32_t start_thread(uint32_t entry, uint32_t param, uint32_t stack_size, bool 
     t->param = param;
     t->on_exit = std::move(on_exit);
     t->suspend_count = suspended ? 1 : 0;
+    t->initially_suspended = suspended;
+#if defined(__APPLE__)
+    // Win32 creates a thread at NORMAL priority regardless of its creator's
+    // priority. An explicit request before entry replaces this initial value.
+    t->pending_priority.store(0,std::memory_order_relaxed);
+#endif
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, kHostStack);
@@ -216,6 +248,178 @@ int resume_thread(uint32_t id) {
     const int prev = t->suspend_count;
     if (t->suspend_count > 0 && --t->suspend_count == 0) t->gate_cv.notify_all();
     return prev;
+}
+
+namespace {
+// Windows priorities are relative scheduling roles, not Darwin scheduler
+// numbers. Use public QoS requests only; never legacy priority zero or realtime.
+uint32_t validate_priority(int32_t priority) {
+    switch (priority) {
+        case -15: case -2: case -1: case 0: case 1: case 2: return 0;
+        case 15: case 0x10000: case 0x20000: return 50; // Not supported.
+        default: return 87; // Invalid parameter.
+    }
+}
+
+uint32_t apply_native_priority(int32_t priority) {
+#if defined(__APPLE__)
+    qos_class_t qos=QOS_CLASS_DEFAULT;
+    int relative=0;
+    switch(priority) {
+        case -15: qos=QOS_CLASS_BACKGROUND; break;
+        case -2: qos=QOS_CLASS_UTILITY; relative=-1; break;
+        case -1: qos=QOS_CLASS_UTILITY; break;
+        case 1: qos=QOS_CLASS_USER_INITIATED; relative=-1; break;
+        case 2: qos=QOS_CLASS_USER_INITIATED; break;
+        default: break;
+    }
+    return pthread_set_qos_class_self_np(qos,relative)==0?0:50;
+#else
+    (void)priority;
+    return 50; // No native backend implemented for this platform.
+#endif
+}
+}
+
+uint32_t set_thread_priority(uint32_t id,int32_t priority) {
+    std::lock_guard lk(g_mu);
+    const auto it=g_threads.find(id);
+    if(it==g_threads.end()||it->second->native_finished)return 6;
+    Thread* t=it->second;
+    const uint32_t validation=validate_priority(priority);
+    if(validation)return validation;
+#if !defined(__APPLE__)
+    return 50;
+#else
+    // An adopted SDL/CoreAudio/library callback is still a host-managed thread.
+    // Guest NORMAL/restoration and positive hints must not replace its existing
+    // QoS or realtime role. We have no supported role-preserving native backend
+    // for those callbacks, so reject the mutation instead of claiming success.
+    if(t->foreign)return 50;
+    if(t==t_cur) {
+        const uint32_t error=apply_native_priority(priority);
+        if(error)return error;
+        t->accepted_priority=t->applied_priority=priority;
+        t->priority_requested=true;
+        t->priority_error=0;
+        t->pending_priority.store(INT32_MIN,std::memory_order_release);
+    } else {
+        // Runtime threads never opt out of QoS via legacy sched APIs. Applying
+        // on the target itself avoids unsupported cross-thread QoS mutation.
+        t->accepted_priority=priority;
+        t->priority_requested=true;
+        t->priority_error=0;
+        t->pending_priority.store(priority,std::memory_order_release);
+    }
+    return 0;
+#endif
+}
+
+uint32_t get_thread_priority(uint32_t id,int32_t& priority) {
+    std::lock_guard lk(g_mu);
+    const auto it=g_threads.find(id);
+    if(it==g_threads.end()||it->second->native_finished)return 6;
+    if(it->second->priority_error)return it->second->priority_error;
+    priority=it->second->accepted_priority;
+    return 0;
+}
+
+void apply_pending_thread_priority() {
+    Thread* t=t_cur;
+    if(!t||t->pending_priority.load(std::memory_order_acquire)==INT32_MIN)return;
+    int32_t requested=INT32_MIN;
+    uint32_t error=0;
+    bool explicit_request=false;
+    {
+        std::lock_guard lk(g_mu);
+        requested=t->pending_priority.exchange(INT32_MIN,std::memory_order_acq_rel);
+        if(requested==INT32_MIN||t->native_finished)return;
+        explicit_request=t->priority_requested;
+        error=apply_native_priority(requested);
+        t->priority_error=error;
+        if(!error)t->applied_priority=requested;
+        else t->accepted_priority=t->applied_priority;
+    }
+    if(error)log("thread priority: guest=%u entry=%08X request=%d deferred native application failed (%u)",t->id,t->entry,requested,error);
+    if(explicit_request||error)trace_thread_scheduling(t->id,error?"priority-failed":"priority-applied",INT32_MIN);
+}
+
+void trace_thread_scheduling(uint32_t id, const char* event, int32_t requested,
+                             uint32_t caller, uint32_t handle) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("WRC4_LOG_THREAD_SCHEDULING");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    if (!enabled) return;
+    // Priority polling must not consume the entry budget before a later stage
+    // creates its critical workers. Continue remembering requests after the
+    // API log budget is exhausted, without further native scheduler queries.
+    const bool api = std::strcmp(event, "SetThreadPriority") == 0 ||
+                     std::strcmp(event, "GetThreadPriority") == 0;
+    static std::atomic<uint32_t> api_lines{0}, entry_lines{0};
+    const uint32_t line = (api ? api_lines : entry_lines).fetch_add(1);
+    const bool emit = line < 128;
+    if (line == 128) log("thread scheduling: %s diagnostic limit reached (128 events)", api ? "API" : "entry");
+    if (!emit && requested == INT32_MIN) return;
+    // Keep lookup, liveness and the read-only native query in one lifetime
+    // critical section. Foreign detach and normal worker completion also hold
+    // g_mu before invalidating the corresponding native-thread record.
+    std::lock_guard lk(g_mu);
+    const auto found = g_threads.find(id);
+    Thread* t = found == g_threads.end() ? nullptr : found->second;
+    if (!emit) {
+        if (t && !t->native_finished) t->diagnostic_requested_priority = requested;
+        return;
+    }
+    if (!t || t->native_finished) {
+        log("thread scheduling: event=%s caller=%08X handle=%08X guest=%u requested_win=%d target=%s",
+            event, caller, handle, id, requested, t ? "finished" : "unknown");
+        return;
+    }
+    if (requested != INT32_MIN) t->diagnostic_requested_priority = requested;
+    const pthread_t host = t == t_cur ? pthread_self() : t->host;
+    if (!host) {
+        log("thread scheduling: event=%s caller=%08X handle=%08X guest=%u requested_win=%d target=not-published",
+            event, caller, handle, id, requested);
+        return;
+    }
+    int policy = -1;
+    sched_param scheduling{};
+    const int scheduling_error = pthread_getschedparam(host, &policy, &scheduling);
+    const uint32_t entry = t->entry ? t->entry : (t->foreign ? 0 : recomp_image_info.entry);
+#if defined(__APPLE__)
+    qos_class_t qos = QOS_CLASS_UNSPECIFIED;
+    int relative = 0;
+    const int qos_error = pthread_get_qos_class_np(host, &qos, &relative);
+    const char* qos_name = "UNSPECIFIED";
+    switch (qos) {
+        case QOS_CLASS_USER_INTERACTIVE: qos_name = "USER_INTERACTIVE"; break;
+        case QOS_CLASS_USER_INITIATED: qos_name = "USER_INITIATED"; break;
+        case QOS_CLASS_DEFAULT: qos_name = "DEFAULT"; break;
+        case QOS_CLASS_UTILITY: qos_name = "UTILITY"; break;
+        case QOS_CLASS_BACKGROUND: qos_name = "BACKGROUND"; break;
+        default: break;
+    }
+    uint64_t native_id = 0;
+    const int id_error = pthread_threadid_np(host, &native_id);
+    thread_extended_info_data_t info{};
+    mach_msg_type_number_t count = THREAD_EXTENDED_INFO_COUNT;
+    const mach_port_t port = pthread_mach_thread_np(host);
+    const kern_return_t info_error = port ? thread_info(port, THREAD_EXTENDED_INFO,
+        reinterpret_cast<thread_info_t>(&info), &count) : KERN_INVALID_ARGUMENT;
+    // pthread_get_qos_class_np reports requested QoS, not proof of an effective
+    // override/boost. THREAD_EXTENDED_INFO supplies the observed priority.
+    log("thread scheduling: event=%s caller=%08X handle=%08X guest=%u entry=%08X requested_win=%d last_requested_win=%d native=%llu requested_qos=%s(%u) relative=%d qos_error=%d policy=%d sched_priority=%d sched_error=%d observed_current_priority=%d observed_base_priority=%d info_error=%d id_error=%d accepted_win=%d pending_win=%d priority_error=%u",
+        event, caller, handle, id, entry, requested, t->diagnostic_requested_priority,
+        static_cast<unsigned long long>(native_id), qos_name, unsigned(qos), relative, qos_error,
+        policy, scheduling_error ? -1 : scheduling.sched_priority, scheduling_error,
+        info_error ? -1 : info.pth_curpri, info_error ? -1 : info.pth_priority, info_error, id_error,
+        t->accepted_priority,t->pending_priority.load(std::memory_order_acquire),t->priority_error);
+#else
+    log("thread scheduling: event=%s caller=%08X handle=%08X guest=%u entry=%08X requested_win=%d last_requested_win=%d requested_qos=unavailable policy=%d sched_priority=%d sched_error=%d",
+        event, caller, handle, id, entry, requested, t->diagnostic_requested_priority,
+        policy, scheduling_error ? -1 : scheduling.sched_priority, scheduling_error);
+#endif
 }
 
 void exit_current_thread(uint32_t code) {

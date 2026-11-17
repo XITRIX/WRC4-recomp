@@ -1,0 +1,696 @@
+diff --git a/include/native/directx/dxvk_async.h b/include/native/directx/dxvk_async.h
+new file mode 100644
+index 0000000..4411d90
+--- /dev/null
++++ b/include/native/directx/dxvk_async.h
+@@ -0,0 +1,33 @@
++#pragma once
++#include <stdint.h>
++
++// Feature detection for clients that also support older native DXVK SDKs.
++#define DXVK_NATIVE_ASYNC_PIPELINE_STATS 1
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct DxvkAsyncPipelineStats {
++  uint32_t version;       // 1
++  uint32_t size;          // sizeof(DxvkAsyncPipelineStats)
++  uint64_t pending;
++  uint64_t ready;
++  uint64_t skipped;       // handle lookups with no ready pipeline, not replayed draws
++  uint64_t failed;        // terminal compile/enqueue failures and shutdown cancellations
++  uint64_t queued;
++  uint64_t synchronousFallbacks;
++  uint64_t eligibleLookups;
++  uint64_t historyFallbacks;
++  uint64_t queryFallbacks;
++  uint64_t sideEffectFallbacks;
++  uint64_t gplFallbacks;
++} DxvkAsyncPipelineStats;
++
++// Returns 1 on success, 0 on invalid output/size. Independent atomic loads:
++// a diagnostic snapshot, not a device-idle fence or a geometry-completeness test.
++// All counters are process-wide and monotonically increasing except pending.
++int dxvkGetAsyncPipelineStats(DxvkAsyncPipelineStats* output, uint32_t size);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/dxvk/dxvk_async.h b/src/dxvk/dxvk_async.h
+new file mode 100644
+index 0000000..c85c786
+--- /dev/null
++++ b/src/dxvk/dxvk_async.h
+@@ -0,0 +1,65 @@
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++
++namespace dxvk {
++  // Process-wide diagnostics only; handles and ownership remain device-local.
++  struct DxvkAsyncCounters {
++    std::atomic<uint64_t> pending{0}, ready{0}, skipped{0}, failed{0}, queued{0}, fallback{0}, eligible{0}, noHistory{0}, query{0}, sideEffect{0}, gpl{0};
++  };
++  inline DxvkAsyncCounters g_dxvkAsyncCounters;
++
++  struct DxvkAsyncPipelineJob {
++    enum State : uint32_t { Idle, Pending, Ready, Failed };
++    std::atomic<State> state{Idle};
++
++    bool claim() {
++      State expected = Idle;
++      if (!state.compare_exchange_strong(expected, Pending))
++        return false;
++      g_dxvkAsyncCounters.pending.fetch_add(1);
++      g_dxvkAsyncCounters.queued.fetch_add(1);
++      return true;
++    }
++
++    // Called exactly once by the owner of a successful claim, including cancel.
++    void finish(bool success) {
++      State expected = Pending;
++      if (!state.compare_exchange_strong(expected, success ? Ready : Failed))
++        return;
++      (success ? g_dxvkAsyncCounters.ready : g_dxvkAsyncCounters.failed).fetch_add(1);
++      g_dxvkAsyncCounters.pending.fetch_sub(1);
++    }
++  };
++  // Conservative heuristic, not a replay guarantee: three recent full-view
++  // clears and prior nonempty draws establish a regularly regenerated target.
++  struct DxvkAsyncAttachmentHistory {
++    uint64_t clearFrame = ~uint64_t(0), drawFrame = ~uint64_t(0), skippedFrame = ~uint64_t(0);
++    uint32_t clearMask = 0, previousMask = 0, olderMask = 0, consecutive = 0;
++    void clear(uint64_t frame, uint32_t mask) {
++      if (!mask) return;
++      if (clearFrame != frame) {
++        // Permit up to four frame IDs between uses for rotating backbuffers.
++        bool recent = clearFrame != ~uint64_t(0) && frame > clearFrame && frame - clearFrame <= 4;
++        bool rendered = drawFrame == clearFrame || (consecutive >= 3 && skippedFrame == clearFrame);
++        consecutive = recent && rendered ? consecutive + (consecutive < 3) : 1;
++        olderMask = previousMask;
++        previousMask = clearMask;
++        clearFrame = frame;
++        clearMask = 0;
++      }
++      clearMask |= mask;
++      // A later full clear erases prior same-frame draw/skip evidence.
++      if (drawFrame == frame) drawFrame = ~uint64_t(0);
++      if (skippedFrame == frame) skippedFrame = ~uint64_t(0);
++    }
++    void draw(uint64_t frame) { drawFrame = frame; }
++    void skip(uint64_t frame) { skippedFrame = frame; }
++    bool eligible(uint64_t frame, uint32_t required) const {
++      return required && clearFrame == frame && consecutive >= 3
++        && (clearMask & previousMask & olderMask & required) == required;
++    }
++  };
++
++}
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 50bfac7..736446f 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -125,6 +125,14 @@ namespace dxvk {
+ 
+ 
+   void DxvkContext::endFrame() {
++    // Retain view identities only briefly; recycled pointers cannot inherit
++    // eligibility, and old one-shot targets lose their history.
++    for (auto i = m_asyncTargets.begin(); i != m_asyncTargets.end();) {
++      if (i->second.history.clearFrame + 12 < m_frameCount)
++        i = m_asyncTargets.erase(i);
++      else
++        ++i;
++    }
+     m_renderPassIndex = 0u;
+ 
+     if (m_frameCount >= m_framesToCapture.first && m_frameCount < m_framesToCapture.second)
+@@ -1611,6 +1619,14 @@ namespace dxvk {
+           uint32_t                  count,
+     const T*                        draws) {
+     if (this->commitGraphicsState<Indexed, false>()) {
++      // Only a nonempty emitted direct draw establishes render history.
++      // Indirect argument buffers can contain zero counts; do not infer them.
++      for (uint32_t i = 0; i < count; ++i) {
++        uint32_t vertices;
++        if constexpr (Indexed) vertices = draws[i].indexCount;
++        else vertices = draws[i].vertexCount;
++        if (vertices && draws[i].instanceCount) { noteAsyncDraw(); break; }
++      }
+       if (count == 1u) {
+         // Most common case, just emit a single draw
+         if constexpr (Indexed) {
+@@ -2231,6 +2247,14 @@ namespace dxvk {
+     const Rc<DxvkImageView>&        imageView,
+           VkImageAspectFlags        clearAspects,
+           VkClearValue              clearValue) {
++    if (unlikely(m_common->pipelineManager().isAsyncFirstUseEnabled()) && clearAspects) {
++      auto i = m_asyncTargets.find(imageView.ptr());
++      if (i == m_asyncTargets.end() && m_asyncTargets.size() < 128)
++        i = m_asyncTargets.emplace(imageView.ptr(), AsyncTargetHistory{imageView, {}}).first;
++      if (i != m_asyncTargets.end())
++        i->second.history.clear(m_frameCount, clearAspects);
++    }
++
+     for (auto& entry : m_deferredClears) {
+       if (entry.imageView->matchesView(imageView)) {
+         entry.imageView = imageView;
+@@ -6816,6 +6840,44 @@ namespace dxvk {
+   }
+   
+   
++  bool DxvkContext::canSkipAsyncDraw() const {
++    if (!m_common->pipelineManager().isAsyncFirstUseEnabled()) return false;
++    if (m_queryManager.hasEnabledQueries()) {
++      g_dxvkAsyncCounters.query.fetch_add(1, std::memory_order_relaxed);
++      return false;
++    }
++    bool any = false;
++    auto check = [&] (const DxvkAttachment& attachment) {
++      if (!attachment.view) return true;
++      any = true;
++      auto i = m_asyncTargets.find(attachment.view.ptr());
++      return !attachment.shadow && i != m_asyncTargets.end()
++        && i->second.history.eligible(m_frameCount, attachment.view->info().aspects);
++    };
++    bool allowed = check(m_state.om.renderTargets.depth);
++    for (const auto& attachment : m_state.om.renderTargets.color)
++      allowed = check(attachment) && allowed;
++    if (!allowed || !any) g_dxvkAsyncCounters.noHistory.fetch_add(1, std::memory_order_relaxed);
++    else g_dxvkAsyncCounters.eligible.fetch_add(1, std::memory_order_relaxed);
++    return allowed && any;
++  }
++
++
++  void DxvkContext::noteAsyncDraw(bool skipped) {
++    if (!m_common->pipelineManager().isAsyncFirstUseEnabled()) return;
++    auto note = [&] (const DxvkAttachment& attachment) {
++      if (!attachment.view) return;
++      auto i = m_asyncTargets.find(attachment.view.ptr());
++      if (i != m_asyncTargets.end()) {
++        if (skipped) i->second.history.skip(m_frameCount);
++        else i->second.history.draw(m_frameCount);
++      }
++    };
++    note(m_state.om.renderTargets.depth);
++    for (const auto& attachment : m_state.om.renderTargets.color) note(attachment);
++  }
++
++
+   bool DxvkContext::updateGraphicsPipelineState() {
+     auto oldPipelineLayoutType = getActivePipelineLayoutType(VK_PIPELINE_BIND_POINT_GRAPHICS);
+ 
+@@ -6835,10 +6897,13 @@ namespace dxvk {
+                 DxvkContextFlag::GpIndependentSets);
+ 
+     // Retrieve and bind actual Vulkan pipeline handle
+-    auto pipelineInfo = m_state.gp.pipeline->getPipelineHandle(m_state.gp.state);
++    bool allowAsync = canSkipAsyncDraw();
++    auto pipelineInfo = m_state.gp.pipeline->getPipelineHandle(m_state.gp.state, allowAsync);
+ 
+-    if (unlikely(!pipelineInfo.handle))
++    if (unlikely(!pipelineInfo.handle)) {
++      if (allowAsync) noteAsyncDraw(true);
+       return false;
++    }
+ 
+     m_cmd->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,
+       VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineInfo.handle);
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index 8be260e..2f4c4ac 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1,5 +1,8 @@
+ #pragma once
+ 
++#include "dxvk_async.h"
++#include <unordered_map>
++
+ #include "dxvk_barrier.h"
+ #include "dxvk_bind_mask.h"
+ #include "dxvk_cmdlist.h"
+@@ -1338,6 +1341,14 @@ namespace dxvk {
+ 
+     DxvkLegacyDescriptor nullLegacyDescriptor(VkDescriptorType type, VkImageViewType viewType);
+ 
++    struct AsyncTargetHistory {
++      Rc<DxvkImageView> view;
++      DxvkAsyncAttachmentHistory history;
++    };
++    std::unordered_map<const DxvkImageView*, AsyncTargetHistory> m_asyncTargets;
++    bool canSkipAsyncDraw() const;
++    void noteAsyncDraw(bool skipped = false);
++
+     uint64_t                m_frameCount = 0u;
+     std::pair<uint64_t, uint64_t> m_framesToCapture = {};
+ 
+diff --git a/src/dxvk/dxvk_gpu_query.h b/src/dxvk/dxvk_gpu_query.h
+index f763a9c..6548f95 100644
+--- a/src/dxvk/dxvk_gpu_query.h
++++ b/src/dxvk/dxvk_gpu_query.h
+@@ -404,6 +404,13 @@ namespace dxvk {
+       const Rc<DxvkCommandList>&  cmd,
+       const Rc<DxvkQuery>&        query);
+ 
++    bool hasEnabledQueries() const {
++      for (const auto& set : m_activeQueries)
++        if (!set.queries.empty())
++          return true;
++      return false;
++    }
++
+     /**
+      * \brief Begins queries of a given type
+      * 
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index d69796d..251a1fb 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1084,9 +1084,45 @@ namespace dxvk {
+ 
+ 
+   DxvkGraphicsPipelineHandle DxvkGraphicsPipeline::getPipelineHandle(
+-    const DxvkGraphicsPipelineStateInfo& state) {
++    const DxvkGraphicsPipelineStateInfo& state, bool allowAsync) {
+     DxvkGraphicsPipelineInstance* instance = this->findInstance(state);
+ 
++    if (unlikely(m_manager->isAsyncFirstUseEnabled())) {
++      // Raster-only, non-GPL pipelines: no application-visible storage writes or
++      // transform feedback may be dropped. Those retain the synchronous path.
++      bool eligible = allowAsync && !m_device->canUseGraphicsPipelineLibrary()
++        && !m_flags.test(DxvkGraphicsPipelineFlag::HasStorageDescriptors)
++        && !m_flags.test(DxvkGraphicsPipelineFlag::HasTransformFeedback);
++      if (!eligible) {
++        if (m_device->canUseGraphicsPipelineLibrary()) g_dxvkAsyncCounters.gpl.fetch_add(1);
++        if (m_flags.test(DxvkGraphicsPipelineFlag::HasStorageDescriptors)
++         || m_flags.test(DxvkGraphicsPipelineFlag::HasTransformFeedback))
++          g_dxvkAsyncCounters.sideEffect.fetch_add(1);
++      }
++      if (eligible) {
++        if (!instance) {
++          if (!this->validatePipelineState(state, true))
++            return DxvkGraphicsPipelineHandle();
++          instance = getAsyncInstance(state, true);
++        }
++        if (instance && !instance->fastHandle.load() && instance->asyncJob.claim()) {
++          try {
++            m_workers->compileAsyncGraphicsPipeline(this, state);
++          } catch (...) {
++            instance->asyncJob.finish(false);
++            Logger::err("DXVK: Async pipeline enqueue failed");
++          }
++        }
++        auto handle = instance ? instance->getHandle() : DxvkGraphicsPipelineHandle();
++        if (!handle.handle)
++          g_dxvkAsyncCounters.skipped.fetch_add(1, std::memory_order_relaxed);
++        // Context retains GpDirtyPipelineState and retries on the next draw.
++        // Never bind an old pipeline or wait for a pending driver compilation.
++        return handle;
++      }
++      g_dxvkAsyncCounters.fallback.fetch_add(1, std::memory_order_relaxed);
++    }
++
+     if (unlikely(!instance)) {
+       // Exit early if the state vector is invalid
+       if (!this->validatePipelineState(state, true))
+@@ -1119,6 +1155,15 @@ namespace dxvk {
+       }
+     }
+ 
++    // A recorded warm-up or earlier async draw can have published a pending
++    // placeholder. Protected/one-shot/query work must complete it synchronously,
++    // never treat an empty existing instance as a successful sync fallback.
++    if (instance && !instance->getHandle().handle && m_manager->isAsyncFirstUseEnabled()) {
++      auto t0 = std::chrono::steady_clock::now();
++      instance->fastHandle.store(getOptimizedPipeline(state));
++      if (m_manager->isTimingDrawCompiles())
++        m_manager->logDrawCompile(std::chrono::steady_clock::now() - t0);
++    }
+     return instance->getHandle();
+   }
+ 
+@@ -1166,6 +1211,18 @@ namespace dxvk {
+ 
+   bool DxvkGraphicsPipeline::warmUpPipeline(
+     const DxvkGraphicsPipelineStateInfo& state) {
++    if (m_manager->isAsyncFirstUseEnabled() && !m_device->canUseGraphicsPipelineLibrary()) {
++      if (!this->validatePipelineState(state, false))
++        return false;
++      auto instance = getAsyncInstance(state, false);
++      if (instance->asyncJob.claim()) {
++        compileAsyncPipeline(state);
++        return instance->fastHandle.load() != VK_NULL_HANDLE;
++      }
++      // An already queued first-use job is counted by the async pending counter.
++      return false;
++    }
++
+     if (this->findInstance(state))
+       return false;
+ 
+@@ -1186,6 +1243,57 @@ namespace dxvk {
+   }
+ 
+ 
++  DxvkGraphicsPipelineInstance* DxvkGraphicsPipeline::getAsyncInstance(
++    const DxvkGraphicsPipelineStateInfo& state, bool tryOnly) {
++    std::unique_lock<dxvk::mutex> lock(m_mutex, std::defer_lock);
++    if (tryOnly) {
++      if (!lock.try_lock())
++        return nullptr;
++    } else {
++      lock.lock();
++    }
++    auto instance = findInstance(state);
++    if (!instance) {
++      instance = m_pipelines.add(state, VK_NULL_HANDLE, VK_NULL_HANDLE, computeAttachmentMask(state));
++      m_stats->numGraphicsPipelines += 1;
++    }
++    return instance;
++  }
++
++
++  void DxvkGraphicsPipeline::cancelAsyncPipeline(const DxvkGraphicsPipelineStateInfo& state) {
++    if (auto instance = findInstance(state))
++      instance->asyncJob.finish(false);
++  }
++
++
++  void DxvkGraphicsPipeline::compileAsyncPipeline(const DxvkGraphicsPipelineStateInfo& state) {
++    auto instance = findInstance(state);
++    auto start = std::chrono::steady_clock::now();
++    VkPipeline handle = VK_NULL_HANDLE;
++    try {
++      // Driver and shader work occurs outside the instance-table lock.
++      handle = getOptimizedPipeline(state);
++      instance->fastHandle.store(handle);
++      if (m_manager->isRecordingPipelines())
++        m_manager->recordGraphicsPipeline(m_shaders, state);
++    } catch (const std::exception& e) {
++      Logger::err(str::format("DXVK: Async pipeline exception: ", e.what()));
++    } catch (...) {
++      Logger::err("DXVK: Async pipeline exception");
++    }
++    instance->asyncJob.finish(handle != VK_NULL_HANDLE);
++    if (!handle)
++      logPipelineState(LogLevel::Error, state);
++    auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
++    Logger::info(str::format("DXVK: Async pipeline ", handle ? "ready" : "FAILED", " in ", ms,
++      " ms; pending=", g_dxvkAsyncCounters.pending.load(), " ready=", g_dxvkAsyncCounters.ready.load(),
++      " skipped=", g_dxvkAsyncCounters.skipped.load(), " failed=", g_dxvkAsyncCounters.failed.load(),
++      " eligible=", g_dxvkAsyncCounters.eligible.load(), " historyFallback=", g_dxvkAsyncCounters.noHistory.load(),
++      " queryFallback=", g_dxvkAsyncCounters.query.load()));
++  }
++
++
+   void DxvkGraphicsPipeline::acquirePipeline() {
+     if (!m_device->mustTrackPipelineLifetime())
+       return;
+@@ -1442,28 +1550,34 @@ namespace dxvk {
+       std::tuple(key),
+       std::tuple(VK_NOT_READY, VK_NULL_HANDLE));
+ 
++    auto* object = &entry.first->second;
++    bool inserted = entry.second;
+     lock.unlock();
+ 
+-    if (entry.second) {
++    if (inserted) {
+       // Pipeline doesn't exist yet. Compile it and write the status back last
+       // so that other threads can safely read the pipeline handle.
+-      auto [status, handle] = createOptimizedPipeline(key);
+-
+-      entry.first->second.pipeline = handle;
+-      entry.first->second.status.store(status);
+-
+-      return handle;
++      try {
++        auto [status, handle] = createOptimizedPipeline(key);
++        object->pipeline = handle;
++        object->status.store(status);
++        return handle;
++      } catch (...) {
++        // Never leave other compiler workers spinning on an abandoned key.
++        object->status.store(VK_ERROR_INITIALIZATION_FAILED);
++        throw;
++      }
+     } else {
+       // Pipeline already exists. Busy-wait until status becomes something
+       // other than VK_NOT_READY in order to avoid compiling the same pipeline
+       // on multiple threads in parallel, which is problematic on some drivers.
+       // This should be quite rare anyway.
+-      sync::spin(1000u, [&entry] {
+-        auto status = entry.first->second.status.load();
++      sync::spin(1000u, [object] {
++        auto status = object->status.load();
+         return status != VK_NOT_READY;
+       });
+ 
+-      return entry.first->second.pipeline;
++      return object->pipeline;
+     }
+   }
+ 
+diff --git a/src/dxvk/dxvk_graphics.h b/src/dxvk/dxvk_graphics.h
+index 70c73ff..3593aad 100644
+--- a/src/dxvk/dxvk_graphics.h
++++ b/src/dxvk/dxvk_graphics.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include "dxvk_async.h"
++
+ #include <mutex>
+ 
+ #include "dxvk_bind_mask.h"
+@@ -374,6 +376,7 @@ namespace dxvk {
+     std::atomic<VkPipeline>       fastHandle  = { VK_NULL_HANDLE };
+     std::atomic<VkBool32>         isCompiling = { VK_FALSE };
+     DxvkAttachmentMask            attachments = { };
++    DxvkAsyncPipelineJob          asyncJob;
+ 
+     DxvkGraphicsPipelineHandle getHandle() const {
+       // Find a pipeline handle to use. If no optimized pipeline has
+@@ -567,7 +570,7 @@ namespace dxvk {
+      * \returns Pipeline handle and handle type
+      */
+     DxvkGraphicsPipelineHandle getPipelineHandle(
+-      const DxvkGraphicsPipelineStateInfo&    state);
++      const DxvkGraphicsPipelineStateInfo&    state, bool allowAsync = false);
+     
+     /**
+      * \brief Compiles a pipeline
+@@ -599,6 +602,11 @@ namespace dxvk {
+      */
+     void acquirePipeline();
+ 
++    // First-use jobs never compile with m_mutex held.
++    void compileAsyncPipeline(const DxvkGraphicsPipelineStateInfo& state);
++    void cancelAsyncPipeline(const DxvkGraphicsPipelineStateInfo& state);
++
++
+     /**
+      * \brief Releases the pipeline
+      *
+@@ -658,6 +666,9 @@ namespace dxvk {
+       DxvkGraphicsPipelineFastInstanceObject,
+       DxvkHash, DxvkEq> m_fastPipelines;
+ 
++    DxvkGraphicsPipelineInstance* getAsyncInstance(
++      const DxvkGraphicsPipelineStateInfo& state, bool tryOnly);
++
+     DxvkGraphicsPipelineInstance* createInstance(
+       const DxvkGraphicsPipelineStateInfo& state,
+             bool                           doCreateBasePipeline);
+diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
+index b759c32..187fbcd 100644
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -49,6 +49,25 @@ namespace dxvk {
+   }
+ 
+ 
++  void DxvkPipelineWorkers::compileAsyncGraphicsPipeline(
++          DxvkGraphicsPipeline* pipeline,
++    const DxvkGraphicsPipelineStateInfo& state) {
++    std::unique_lock lock(m_lock);
++    startWorkers();
++    // Async eligibility excludes GPL, so acquire/release cannot wait on a
++    // pipeline-lifetime destruction lock on the calling render thread.
++    pipeline->acquirePipeline();
++    try {
++      m_buckets[uint32_t(DxvkPipelinePriority::Normal)].queue.emplace(pipeline, state, false, true);
++    } catch (...) {
++      pipeline->releasePipeline();
++      throw;
++    }
++    m_tasksTotal += 1;
++    notifyWorkers(DxvkPipelinePriority::Normal);
++  }
++
++
+   void DxvkPipelineWorkers::compileWarmUpPipeline(
+           DxvkGraphicsPipeline*           pipeline,
+     const DxvkGraphicsPipelineStateInfo&  state) {
+@@ -132,8 +151,11 @@ namespace dxvk {
+       uint32_t coreCount = dxvk::thread::hardware_concurrency();
+       coreCount = std::clamp(coreCount, 1u, 64u);
+ 
++      bool asyncFirstUse = env::getEnvVar("DXVK_ASYNC_FIRST_USE") == "1";
+       if (m_device->config().numCompilerThreads > 0)
+         coreCount = m_device->config().numCompilerThreads;
++      else if (asyncFirstUse)
++        coreCount = std::min(coreCount, 2u); // leave CPU budget for simulation/rendering
+ 
+       // Reduce worker count on 32-bit to save adderss space
+       uint32_t workerCount = coreCount;
+@@ -146,7 +168,8 @@ namespace dxvk {
+       // Base this on the available core count, not the worker count, since
+       // that is what determines the impact of having multiple threads do
+       // heavy CPU work.
+-      uint32_t npWorkerCount = std::clamp(((coreCount - 1) * 5) / 7, 1u, workerCount);
++      uint32_t npWorkerCount = asyncFirstUse ? workerCount
++        : std::clamp(((coreCount - 1) * 5) / 7, 1u, workerCount);
+       uint32_t lpWorkerCount = std::clamp(((coreCount - 1) * 2) / 7, 1u, workerCount);
+ 
+       m_workers.reserve(workerCount);
+@@ -179,6 +202,7 @@ namespace dxvk {
+ 
+     while (true) {
+       PipelineEntry entry;
++      bool cancel = false;
+ 
+       { std::unique_lock lock(m_lock);
+         auto& bucket = m_buckets[maxPriorityIndex];
+@@ -202,12 +226,24 @@ namespace dxvk {
+ 
+         // Skip pending work, exiting early is
+         // more important in this case.
+-        if (!m_workersRunning)
++        if (!m_workersRunning && !entry.pipelineLibrary && !entry.graphicsPipeline)
+           break;
++        cancel = !m_workersRunning;
+       }
+ 
+-      if (entry.pipelineLibrary) {
++      if (cancel) {
++        if (entry.graphicsPipeline) {
++          if (entry.asyncFirstUse)
++            entry.graphicsPipeline->cancelAsyncPipeline(entry.graphicsState);
++          entry.graphicsPipeline->releasePipeline();
++          if (entry.warmUp)
++            finishWarmUpTask();
++        }
++      } else if (entry.pipelineLibrary) {
+         entry.pipelineLibrary->compilePipeline();
++      } else if (entry.graphicsPipeline && entry.asyncFirstUse) {
++        entry.graphicsPipeline->compileAsyncPipeline(entry.graphicsState);
++        entry.graphicsPipeline->releasePipeline();
+       } else if (entry.graphicsPipeline && entry.warmUp) {
+         if (entry.graphicsPipeline->warmUpPipeline(entry.graphicsState))
+           m_warmUpCompiled += 1;
+@@ -228,6 +264,9 @@ namespace dxvk {
+           DxvkDevice*         device)
+   : m_device    (device),
+     m_workers   (device) {
++    m_asyncFirstUse = env::getEnvVar("DXVK_ASYNC_FIRST_USE") == "1";
++    if (m_asyncFirstUse)
++      Logger::warn("DXVK: Experimental async first-use raster pipelines enabled; pending draws are skipped");
+     Logger::info(str::format("Graphics pipeline libraries ",
+       (m_device->canUseGraphicsPipelineLibrary() ? "supported" : "not supported")));
+ 
+@@ -893,3 +932,43 @@ namespace dxvk {
+   }
+ 
+ }
++
++// Process-wide, nonblocking counters for loading/preview diagnostics.
++// 0 pending, 1 ready, 2 skipped, 3 terminal failures, 4 queued, 5 sync fallbacks.
++extern "C" uint64_t dxvkGetAsyncPipelineCounter(uint32_t index) {
++  using namespace dxvk;
++  switch (index) {
++    case 0: return g_dxvkAsyncCounters.pending.load();
++    case 1: return g_dxvkAsyncCounters.ready.load();
++    case 2: return g_dxvkAsyncCounters.skipped.load();
++    case 3: return g_dxvkAsyncCounters.failed.load();
++    case 4: return g_dxvkAsyncCounters.queued.load();
++    case 5: return g_dxvkAsyncCounters.fallback.load();
++    case 6: return g_dxvkAsyncCounters.eligible.load();
++    case 7: return g_dxvkAsyncCounters.noHistory.load();
++    case 8: return g_dxvkAsyncCounters.query.load();
++    case 9: return g_dxvkAsyncCounters.sideEffect.load();
++    case 10: return g_dxvkAsyncCounters.gpl.load();
++    default: return 0;
++  }
++}
++
++#include "../../include/native/directx/dxvk_async.h"
++extern "C" int dxvkGetAsyncPipelineStats(DxvkAsyncPipelineStats* output, uint32_t size) {
++  if (!output || size < sizeof(*output)) return 0;
++  *output = {};
++  output->version = 1;
++  output->size = sizeof(*output);
++  output->pending = dxvkGetAsyncPipelineCounter(0);
++  output->ready = dxvkGetAsyncPipelineCounter(1);
++  output->skipped = dxvkGetAsyncPipelineCounter(2);
++  output->failed = dxvkGetAsyncPipelineCounter(3);
++  output->queued = dxvkGetAsyncPipelineCounter(4);
++  output->synchronousFallbacks = dxvkGetAsyncPipelineCounter(5);
++  output->eligibleLookups = dxvkGetAsyncPipelineCounter(6);
++  output->historyFallbacks = dxvkGetAsyncPipelineCounter(7);
++  output->queryFallbacks = dxvkGetAsyncPipelineCounter(8);
++  output->sideEffectFallbacks = dxvkGetAsyncPipelineCounter(9);
++  output->gplFallbacks = dxvkGetAsyncPipelineCounter(10);
++  return 1;
++}
+diff --git a/src/dxvk/dxvk_pipemanager.h b/src/dxvk/dxvk_pipemanager.h
+index 7223999..3047329 100644
+--- a/src/dxvk/dxvk_pipemanager.h
++++ b/src/dxvk/dxvk_pipemanager.h
+@@ -108,6 +108,10 @@ namespace dxvk {
+      * \param [in] pipeline Graphics pipeline
+      * \param [in] state Recorded pipeline state
+      */
++    void compileAsyncGraphicsPipeline(
++            DxvkGraphicsPipeline* pipeline,
++      const DxvkGraphicsPipelineStateInfo& state);
++
+     void compileWarmUpPipeline(
+             DxvkGraphicsPipeline*           pipeline,
+       const DxvkGraphicsPipelineStateInfo&  state);
+@@ -139,13 +143,14 @@ namespace dxvk {
+       PipelineEntry(DxvkShaderPipelineLibrary* l)
+       : pipelineLibrary(l), graphicsPipeline(nullptr) { }
+ 
+-      PipelineEntry(DxvkGraphicsPipeline* p, const DxvkGraphicsPipelineStateInfo& s, bool w = false)
+-      : pipelineLibrary(nullptr), graphicsPipeline(p), graphicsState(s), warmUp(w) { }
++      PipelineEntry(DxvkGraphicsPipeline* p, const DxvkGraphicsPipelineStateInfo& s, bool w = false, bool a = false)
++      : pipelineLibrary(nullptr), graphicsPipeline(p), graphicsState(s), warmUp(w), asyncFirstUse(a) { }
+ 
+       DxvkShaderPipelineLibrary*    pipelineLibrary;
+       DxvkGraphicsPipeline*         graphicsPipeline;
+       DxvkGraphicsPipelineStateInfo graphicsState;
+       bool                          warmUp = false;
++      bool                          asyncFirstUse = false;
+     };
+ 
+     struct PipelineBucket {
+@@ -354,6 +359,8 @@ namespace dxvk {
+     /**
+      * \brief Whether new pipelines are recorded
+      */
++    bool isAsyncFirstUseEnabled() const { return m_asyncFirstUse; }
++
+     bool isRecordingPipelines() const {
+       return m_recordFile != nullptr;
+     }
+@@ -436,6 +443,7 @@ namespace dxvk {
+     uint32_t                        m_recordSkipped = 0u;
+ 
+     bool                            m_timeDrawCompiles = false;
++    bool                            m_asyncFirstUse = false;
+     std::atomic<uint32_t>           m_drawCompiles = { 0u };
+     std::atomic<uint64_t>           m_drawCompileUs = { 0u };
+ 

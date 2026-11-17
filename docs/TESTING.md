@@ -13,6 +13,10 @@ navigation and race driving should be reported as separate windows. The report
 includes average FPS, 1% low FPS, interval percentiles and failed Presents.
 These are application presentation intervals, not GPU completion timestamps.
 Disable screenshots, GPU dumps and sampling profilers for the final measurement.
+Also omit live input/capture request files: their polling adds filesystem work.
+Use `--data-dir /private/tmp/<test>/data --log-file /private/tmp/<test>/native.log`
+to keep test writes away from Documents filesystem providers. Preserve the final
+CSV/log under ignored `build/evidence/` after the run.
 Copy each result before the next run replaces `frame-times.csv`.
 
 A first-visit race measurement must include compilation stalls that occur while
