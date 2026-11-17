@@ -87,6 +87,7 @@ public:
     uint32_t seeds_from_relocs() const { return seeds_relocs_; }
     uint32_t seeds_from_gaps() const { return seeds_gaps_; }
     uint32_t seeds_from_import_thunks() const { return seeds_import_thunks_; }
+    uint32_t seeds_from_thin_callbacks() const { return seeds_thin_callbacks_; }
 
 private:
     Function build(uint32_t start);
@@ -110,6 +111,7 @@ private:
     bool gap_phase_ = false;
     uint32_t seeds_calls_ = 0, seeds_relocs_ = 0, seeds_gaps_ = 0;
     uint32_t seeds_import_thunks_ = 0;
+    uint32_t seeds_thin_callbacks_ = 0;
 };
 
 }  // namespace recomp

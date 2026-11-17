@@ -82,6 +82,8 @@ bool Discovery::resolve_guarded_table(const Insn& in, ZydisRegister index, uint3
     const uint32_t table = uint32_t(operand.mem.disp.value);
     const uint64_t end = uint64_t(table) + uint64_t(bound) * 4;
     if (end > UINT32_MAX || !img_.in_image(table, bound * 4)) return false;
+    const auto* section = img_.section_at(table);
+    if (!section || section->writable() || end > uint64_t(section->va) + std::min(section->raw_size, section->vsize)) return false;
     jt = {}; jt.jump_addr = in.addr; jt.table = table;
     for (uint32_t i = 0; i < bound; ++i) {
         const uint32_t target = img_.read32(table + 4 * i);
@@ -102,10 +104,11 @@ Function Discovery::build(uint32_t start) {
     std::deque<uint32_t> work{start};
     std::set<uint32_t> forced;  // jump-table targets: decode here even if also an entry point
     struct Guard { ZydisRegister index; uint32_t bound; };
+    struct GuardTransfer { Guard input, output; uint32_t table = 0, bytes = 0; };
     std::map<uint32_t, Guard> guards;
     using Edge = std::pair<uint32_t, uint32_t>;
     std::map<Edge, uint32_t> guard_edges; // proved conditional edge -> adjacent CMP
-    std::set<Edge> guard_noops;
+    std::map<Edge, GuardTransfer> guard_transfers;
     std::set<uint32_t> guarded_tables;
     auto add_guard = [&](uint32_t target, Guard guard) {
         auto [it, inserted] = guards.emplace(target, guard);
@@ -152,7 +155,32 @@ Function Discovery::build(uint32_t start) {
                         in.op(1).mem.base == in.op(0).reg.value && in.op(1).mem.index == ZYDIS_REGISTER_NONE &&
                         in.op(1).mem.disp.value == 0) noop = true;
                     if (noop) if (auto guard = guards.find(a); guard != guards.end() && guard->second.bound) {
-                        add_guard(next, guard->second); guard_noops.emplace(a, next);
+                        add_guard(next, guard->second); guard_transfers.emplace(Edge{a, next}, GuardTransfer{guard->second, guard->second});
+                    }
+                    // Compressed switch: a proved small index selects a byte
+                    // remapping table before indexing the code-pointer table.
+                    // The complete byte map must be immutable/file-backed.
+                    if (in.mnem() == ZYDIS_MNEMONIC_MOVZX && in.nops() == 2 &&
+                        in.op(0).type == ZYDIS_OPERAND_TYPE_REGISTER && in.op(0).size == 32 &&
+                        in.op(1).type == ZYDIS_OPERAND_TYPE_MEMORY && in.op(1).size == 8) {
+                        if (auto guard = guards.find(a); guard != guards.end() && guard->second.bound) {
+                            const auto input = guard->second;
+                            const auto& memory = in.op(1).mem;
+                            const bool indexed = (memory.base == input.index && memory.index == ZYDIS_REGISTER_NONE) ||
+                                (memory.base == ZYDIS_REGISTER_NONE && memory.index == input.index && memory.scale == 1);
+                            const uint32_t table = uint32_t(memory.disp.value);
+                            const auto* section = img_.section_at(table);
+                            const uint64_t end = uint64_t(table) + input.bound;
+                            if (indexed && memory.segment != ZYDIS_REGISTER_FS && memory.segment != ZYDIS_REGISTER_GS &&
+                                section && !section->writable() && img_.in_image(table, input.bound) &&
+                                end <= uint64_t(section->va) + std::min(section->raw_size, section->vsize)) {
+                                uint32_t maximum = 0;
+                                for (uint32_t i = 0; i < input.bound; ++i) maximum = std::max<uint32_t>(maximum, img_.read8(table + i));
+                                const Guard output{in.op(0).reg.value, maximum + 1};
+                                add_guard(next, output);
+                                guard_transfers.emplace(Edge{a, next}, GuardTransfer{input, output, table, input.bound});
+                            }
+                        }
                     }
                     break;
                 }
@@ -298,7 +326,8 @@ Function Discovery::build(uint32_t start) {
     for (uint32_t dispatch : guarded_tables) {
         const auto range = guards.at(dispatch);
         std::set<uint32_t> visiting;
-        std::function<bool(uint32_t)> prove = [&](uint32_t target) {
+        std::set<std::pair<uint32_t, uint32_t>> byte_maps;
+        std::function<bool(uint32_t, Guard)> prove = [&](uint32_t target, Guard expected) {
             if (target == start || known_starts_.count(target) || !visiting.insert(target).second) return false;
             const auto inputs = predecessors.find(target);
             bool valid = inputs != predecessors.end() && !inputs->second.empty();
@@ -309,22 +338,26 @@ Function Discovery::build(uint32_t start) {
                     const auto fact = guards.find(target);
                     if (into_branch == predecessors.end() || into_branch->second.size() != 1 ||
                         into_branch->second.front() != root->second || fact == guards.end() ||
-                        fact->second.index != range.index || fact->second.bound != range.bound) valid = false;
-                } else if (guard_noops.count(edge)) {
-                    const auto fact = guards.find(source);
-                    if (fact == guards.end() || fact->second.index != range.index || fact->second.bound != range.bound || !prove(source)) valid = false;
+                        fact->second.index != expected.index || fact->second.bound != expected.bound) valid = false;
+                } else if (const auto transfer = guard_transfers.find(edge); transfer != guard_transfers.end()) {
+                    const auto& fact = transfer->second;
+                    if (fact.output.index != expected.index || fact.output.bound != expected.bound || !prove(source, fact.input)) valid = false;
+                    else if (fact.bytes) byte_maps.emplace(fact.table, fact.bytes);
                 } else valid = false;
                 if (!valid) break;
             }
             visiting.erase(target); return valid;
         };
-        const bool valid = range.bound && prove(dispatch);
+        const bool valid = range.bound && prove(dispatch, range);
         if (!valid) {
             nodes.at(dispatch).kind = BlockEnd::IndirectJump;
             nodes.at(dispatch).succ.clear();
             tables_.erase(dispatch);
             rejected = true;
         } else {
+            for (const auto& [table, bytes] : byte_maps)
+                for (uint32_t k = 0; k < bytes; ++k)
+                    if (img_.is_code(table + k)) cover_[table + k - text_lo_] = kTable;
             const auto& table = tables_.at(dispatch);
             for (uint32_t k = 0; k < table.targets.size() * 4; ++k)
                 if (img_.is_code(table.table + k)) cover_[table.table + k - text_lo_] = kTable;
@@ -487,6 +520,7 @@ uint32_t Discovery::scan_gaps_for_functions() {
 
 void Discovery::run() {
     std::deque<uint32_t> queue;
+    std::map<uint32_t, uint32_t> thin_callbacks;
     known_starts_.insert(cfg_.external_entries.begin(), cfg_.external_entries.end());
     auto seed = [&](uint32_t a) {
         if (img_.is_code(a) && known_starts_.insert(a).second) queue.push_back(a);
@@ -523,6 +557,29 @@ void Discovery::run() {
                     if (known_starts_.size() != before) ++seeds_import_thunks_;
                     address += 6;
                 } while (address + 6 <= end && thunk(uint32_t(address)));
+            }
+        }
+        // Some stripped MSVC images have readonly callback/vtable pointers to
+        // isolated code-folding jump stubs. Do not infer a vtable's extent from
+        // numeric "code pointers": UTF16 strings can fall in the code VA range.
+        // Instead require exact independently recognizable function bytes:
+        // a 16-aligned five-byte E9 followed by eleven INT3 padding bytes.
+        for (const auto& section : img_.sections()) {
+            if (section.executable() || section.writable() || !(section.characteristics & 0x40000000)) continue;
+            const uint32_t size = std::min(section.raw_size, section.vsize);
+            for (uint32_t offset = 0; uint64_t(offset) + 4 <= size; offset += 4) {
+                const uint32_t reference = section.va + offset;
+                if (reference & 3) continue;
+                const uint32_t address = img_.read32(reference);
+                if ((address & 15) || thin_callbacks.count(address) || !img_.is_code(address) ||
+                    !img_.in_image(address, 16) || img_.bytes_left(address) < 16 || img_.read8(address) != 0xE9) continue;
+                bool padding = true;
+                for (uint32_t i = 5; i < 16; ++i) if (img_.read8(address + i) != 0xCC) { padding = false; break; }
+                if (!padding) continue;
+                Insn instruction, destination;
+                if (!dis_.decode(address, instruction) || instruction.ins.length != 5 || instruction.mnem() != ZYDIS_MNEMONIC_JMP) continue;
+                const auto target = instruction.branch_target();
+                if (target && img_.is_code(*target) && dis_.decode(*target, destination)) thin_callbacks.emplace(address, *target);
             }
         }
     }
@@ -568,6 +625,15 @@ void Discovery::run() {
             }
         }
     };
+    auto thin_callback_pass = [&]() {
+        for (const auto& [address, target] : thin_callbacks) {
+            // Require a separately discovered destination. This avoids turning
+            // arbitrary readonly pointer-looking data into new deep analyses.
+            if (!known_starts_.count(target)) continue;
+            const auto before = known_starts_.size(); seed(address);
+            if (known_starts_.size() != before) ++seeds_thin_callbacks_;
+        }
+    };
     auto rebuild_all = [&]() {
         compute_noreturn();
         for (auto& [a, f] : funcs_) f = build(a);
@@ -584,6 +650,8 @@ void Discovery::run() {
         drain();
         mark_coverage();
         reloc_pass();
+        drain();
+        thin_callback_pass();
         drain();
         rebuild_all();
         if (known_starts_.size() != before) continue;

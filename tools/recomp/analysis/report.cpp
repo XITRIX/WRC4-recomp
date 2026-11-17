@@ -126,6 +126,7 @@ bool write_report(const PeImage& img, const Disasm& dis, const Discovery& disc,
     md << "| &nbsp; seeded by calls / relocs / gap scan | " << disc.seeds_from_calls() << " / "
        << disc.seeds_from_relocs() << " / " << disc.seeds_from_gaps() << " |\n";
     md << "| &nbsp; packed import-thunk entries | " << disc.seeds_from_import_thunks() << " |\n";
+    md << "| &nbsp; referenced padded thin callbacks | " << disc.seeds_from_thin_callbacks() << " |\n";
     md << "| &nbsp; unreferenced (dead code) | " << dead << " |\n";
     md << "| &nbsp; never return | " << no_ret << " |\n";
     md << "| &nbsp; callee-pops (stdcall/thiscall ret N) | " << stdcall << " |\n";

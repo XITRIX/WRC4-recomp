@@ -13,4 +13,11 @@ jobs:
       - run: python3 tools/recomp/tests/module_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/xadd_smoke.py build/host-tools/tools/recomp/recomp
       - run: python3 tools/recomp/tests/call_flags_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/reloc_entries_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/supplement_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/stripped_switch_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/replacement_loop_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/import_thunks_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/thin_callbacks_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/byte_switch_smoke.py build/host-tools/tools/recomp/recomp
       - run: cmake -S tests/modules -B build/module-tests -G Ninja && cmake --build build/module-tests && ctest --test-dir build/module-tests --output-on-failure
