@@ -122,19 +122,38 @@ ProxyLookupCache<IUnknown*>& proxy_cache() {
     static thread_local ProxyLookupCache<IUnknown*> cache;
     return cache;
 }
+bool com_timing_enabled() {
+    static const bool enabled = std::getenv("WRC4_COM_TIMING") != nullptr;
+    return enabled;
+}
+bool com_timing_log_available() {
+    static std::atomic<unsigned> count{0};
+    return count.fetch_add(1, std::memory_order_relaxed) < 128;
+}
 IUnknown* to_host(uint32_t guest) {
     if (!guest) return nullptr;
     auto* cache = proxy_cache_enabled() ? &proxy_cache() : nullptr;
     if (cache)
         if (auto* host = cache->find(guest, g_proxy_generation.load(std::memory_order_acquire))) return host;
-    std::lock_guard lk(g_mu);
+    const bool timing = com_timing_enabled();
+    const auto start = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    std::unique_lock lk(g_mu);
+    const auto locked = timing ? std::chrono::steady_clock::now() : start;
     auto it = g_by_guest.find(guest);
     if (it == g_by_guest.end()) {
+        lk.unlock();
         rt::log("%s: unknown proxy 0x%08X", kBridge, guest);
         return nullptr;
     }
     if (cache) cache->put(guest, g_proxy_generation.load(std::memory_order_relaxed), it->second.host);
-    return it->second.host;
+    auto* host = it->second.host;
+    lk.unlock();
+    if (timing) {
+        const double ms = std::chrono::duration<double, std::milli>(locked - start).count();
+        if (ms >= 1.0 && com_timing_log_available())
+            rt::log("%s proxy lock: guest_thread=%u proxy=%08X wait_ms=%.3f", kBridge, rt::current_thread_id(), guest, ms);
+    }
+    return host;
 }
 
 void forget(uint32_t guest) {
@@ -480,7 +499,15 @@ void counted(X86* c) {
         static CallCounter* const k = register_counter(Name.s);
         k->n.fetch_add(1, std::memory_order_relaxed);
     }
+    // Present has separate native timing; its intentional frame pacing must not
+    // consume the bounded slow-call budget intended for unexpected blocking.
+    if (!com_timing_enabled() || std::strstr(Name.s, "::Present") != nullptr) { F(c); return; }
+    const uint32_t caller = rd32(c->esp);
+    const auto start = std::chrono::steady_clock::now();
     F(c);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (ms >= 10.0 && com_timing_log_available())
+        rt::log("%s slow call: guest_thread=%u caller=%08X method=%s elapsed_ms=%.3f", kBridge, rt::current_thread_id(), caller, Name.s, ms);
 }
 
 #define SLOT(I, M) &counted<SlotName(#I "::" #M), Select<&I::M>::fn>

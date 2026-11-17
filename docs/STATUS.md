@@ -68,15 +68,47 @@ settings screens now exercised include Game, Control, HUD, Audio, pause Camera
 and Gamma; wheel-specific pages require actual wheel hardware. Evidence:
 `build/evidence/cold-default-fast-start/`.
 
+A clean Finland/Ouninpohja run omitted screenshot and input-file polling and used
+local temporary storage. Native priority diagnostics showed no application errors.
+The user drove and paused on track, reporting no long freezes but a generally
+struggling/less smooth feel. A 70-second driving window (CSV390–460) averaged
+59.41 FPS, p99 37.70 ms, maximum 101.14 ms, with59 intervals over33.3 ms;
+slowest1% averaged16.69 FPS. Native Present averaged3.88 ms. This still fails
+the smooth-racing goal. The run ended at its900-second diagnostic deadline,
+not a crash. Final counters:81 queued/ready,915 skipped, zero failures; two
+unknown-proxy warnings near runtime870 s remain to investigate. Evidence:
+`build/evidence/clean-finland-dxvk-cap/`.
+
+A later host snapshot showed substantial background activity (load average135,
+CPU idle15–39% across two samples), but healthy reported memory pressure and no
+swap traffic during the sample. It does not establish CPU contention during the
+earlier driving window. No system services or security settings were changed.
+DXVK's source warns that its internal presentation-worker limiter has poor frame
+pacing. An opt-in application-boundary deadline limiter is now built for comparison,
+with the internal limiter disabled during that trial. It never catches up after a
+missed deadline or rescales guest time. Deterministic overrun/wake/disable tests
+pass; the first runtime trial logged only53–55 FPS during active scene presentation
+and did not justify promotion to the default. Different scene/focus intervals
+prevent a controlled same-stage comparison. Slow COM-call and proxy-lock
+wait diagnostics are opt-in and bounded. The tested app default remains the
+previous DXVK cap until the replacement has runtime evidence.
+
 Windows thread-priority APIs now report real accepted state rather than invented
 success. On Apple, runtime-owned workers apply public QoS roles immediately on
 self-requests or cooperatively at entry/resume/wait boundaries. NORMAL is DEFAULT,
-BELOW_NORMAL/LOWEST use UTILITY, IDLE uses BACKGROUND, and positive roles use
-USER_INITIATED. Main/native callback threads receive no automatic boost. Adopted
+BELOW_NORMAL/LOWEST/IDLE retain DEFAULT with relative offsets−1/−2/−7,
+and positive roles use USER_INITIATED. The earlier negative-priority mapping to
+UTILITY/BACKGROUND was a regression: it changed resource/I/O policy, while these
+Win32 requests change CPU priority only. Diagnostics identified an affected real
+asset loader. The relative mapping preserves ordinary I/O policy; exact scheduler
+equivalence is not claimed. It passes the updated10-case module suite and is
+built/packaged; new gameplay validation is pending while the requested parallel
+Switch2 compilation makes clean Mac benchmarking impractical. Main/native callback threads receive no automatic boost. Adopted
 SDL/CoreAudio threads reject guest priority mutations to preserve host-managed
 roles. Invalid/finished handles and unsupported roles/platforms fail explicitly.
 Synthetic tests cover real Apple QoS changes/restoration, deferred/suspended
-requests, foreign role preservation, errors and stdcall behavior. This implements
+requests, every mapped QoS class/relative offset, foreign role preservation,
+errors and stdcall behavior. This implements
 the observed API requests; it is not evidence that remaining frame tails are fixed.
 
 A foreground race thread sample identifies two public D3DX vector transforms

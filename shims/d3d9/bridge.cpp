@@ -43,6 +43,7 @@
 #include "recomp/sha256.h"
 #include "capture.h"
 #include "frame_timing.h"
+#include "present_deadline.h"
 
 namespace shim {
 void* host_window(uint32_t hwnd);
@@ -1279,6 +1280,31 @@ void log_async_pipeline_stats(uint32_t frame) {
 #endif
 }
 
+void pace_application_present(uint32_t stream) {
+    static const auto interval = [] {
+        using Duration = shim::PresentDeadline::Duration;
+        const char* text = std::getenv("WRC4_FRAME_RATE");
+        if (!text || !*text) return Duration::zero();
+        char* end = nullptr;
+        const double fps = std::strtod(text, &end);
+        if (end != text && !*end && fps == 0) return Duration::zero();
+        if (end == text || *end || !std::isfinite(fps) || fps < 1 || fps > 1000) {
+            rt::log("d3d9: invalid WRC4_FRAME_RATE; application pacing disabled");
+            return Duration::zero();
+        }
+        rt::log("d3d9: application pacing %.3f FPS (disable DXVK internal limiter for this trial)", fps);
+        return std::chrono::duration_cast<Duration>(std::chrono::duration<double>(1.0 / fps));
+    }();
+    if (interval == shim::PresentDeadline::Duration::zero()) return;
+    // Each thread owns its submission streams. Reused proxy identities are safe:
+    // an expired deadline never delays a new stream or creates catch-up bursts.
+    static thread_local std::map<uint32_t, shim::PresentDeadline> streams;
+    if (streams.size() >= 32 && !streams.count(stream)) streams.clear();
+    auto& deadline = streams.try_emplace(stream, interval).first->second;
+    deadline.pace([] { return shim::PresentDeadline::Clock::now(); },
+                  [](auto target) { std::this_thread::sleep_until(target); });
+}
+
 void dev_present(X86* c) {
     platform::gpu_checkpoint();  // no GPU work while the app is in the background
     const Args a{c};
@@ -1348,6 +1374,7 @@ void dev_present(X86* c) {
     if (self) platform::touch::present_d3d9(self);
 #endif
     static PresentTiming timing;
+    pace_application_present(a[0]);
     const auto timing_token=timing.begin(a[0],rt::current_thread_id());
     const HRESULT hr = self ? self->Present(a.ptr<const RECT>(1), a.ptr<const RECT>(2), nullptr,
                                             a.ptr<const RGNDATA>(4))

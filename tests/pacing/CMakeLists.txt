@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(wrc4_present_deadline_tests LANGUAGES CXX)
+enable_testing()
+add_executable(test_present_deadline test_present_deadline.cpp)
+target_compile_features(test_present_deadline PRIVATE cxx_std_17)
+target_include_directories(test_present_deadline PRIVATE ../..)
+add_test(NAME present_deadline COMMAND test_present_deadline)

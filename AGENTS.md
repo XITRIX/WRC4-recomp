@@ -62,6 +62,12 @@ Correction and pause Camera settings also open. Clocks and the
 unchanged original engine timer track wall time; do not rescale them to hide
 presentation stalls. Real inactive-window throttling is intentional.
 
+Win32 thread-priority hints change CPU scheduling only. On Apple, negative
+hints retain DEFAULT QoS with relative bias; do not map them to UTILITY or
+BACKGROUND, which also changes resource/I/O policy. A real asset loader uses
+THREAD_PRIORITY_IDLE. Foreign SDL/CoreAudio callbacks retain their native role.
+The application-side Present limiter is experimental/opt-in, not the default.
+
 Treat `docs/STATUS.md` as an evidence checkpoint, and confirm the latest local
 log before repeating a blocker or claiming a new milestone. Change source/config,
 then relift/rebuild as needed; do not patch generated guest C to skip failures.

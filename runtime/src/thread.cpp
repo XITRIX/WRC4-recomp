@@ -266,9 +266,14 @@ uint32_t apply_native_priority(int32_t priority) {
     qos_class_t qos=QOS_CLASS_DEFAULT;
     int relative=0;
     switch(priority) {
-        case -15: qos=QOS_CLASS_BACKGROUND; break;
-        case -2: qos=QOS_CLASS_UTILITY; relative=-1; break;
-        case -1: qos=QOS_CLASS_UTILITY; break;
+        // THREAD_PRIORITY_* lowers CPU scheduling priority, not resource/I/O
+        // service. Keep negative hints in DEFAULT: BACKGROUND would also
+        // throttle a resource loader's I/O. These relative biases approximate
+        // normal-process Windows base priorities 8/7/6/1; they do not equate
+        // the two schedulers. Explicit Windows background mode is unsupported.
+        case -15: relative=-7; break;
+        case -2: relative=-2; break;
+        case -1: relative=-1; break;
         case 1: qos=QOS_CLASS_USER_INITIATED; relative=-1; break;
         case 2: qos=QOS_CLASS_USER_INITIATED; break;
         default: break;

@@ -266,8 +266,9 @@ int main(int argc,char** argv) {
 #if defined(__APPLE__)
                     qos_class_t qos=QOS_CLASS_UNSPECIFIED;int relative=0;
                     assert(!pthread_get_qos_class_np(pthread_self(),&qos,&relative));
-                    const qos_class_t expected=value==-15?QOS_CLASS_BACKGROUND:value<0?QOS_CLASS_UTILITY:value>0?QOS_CLASS_USER_INITIATED:QOS_CLASS_DEFAULT;
-                    assert(qos==expected&&relative==((value==-2||value==1)?-1:0));
+                    const qos_class_t expected=value>0?QOS_CLASS_USER_INITIATED:QOS_CLASS_DEFAULT;
+                    const int expected_relative=value==-15?-7:value<0?value:value==1?-1:0;
+                    assert(qos==expected&&relative==expected_relative);
 #endif
                 }
                 assert(rt::set_thread_priority(rt::current_thread_id(),99)==87);

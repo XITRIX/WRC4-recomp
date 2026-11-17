@@ -45,3 +45,14 @@ readback and must be excluded from performance measurements.
 All runtime data, generated game code, images, logs, shader caches, binaries and
 game media remain ignored. Synthetic source tests may be committed; game-derived
 captures and reports must remain local.
+
+Experimental application-side pacing comparison (not yet the default): set
+`WRC4_FRAME_RATE=60 DXVK_CONFIG="d3d9.maxFrameRate = 0"` for a fresh process.
+This spaces native device Present submissions and reanchors after missed
+frames; it does not change guest clocks. `WRC4_FRAME_RATE=0` disables it.
+Avoid stacking it with another independent limiter. Native Present CSV duration
+excludes the intentional sleep, while successive Present intervals include it.
+`WRC4_COM_TIMING=1` logs proxy-lock waits above 1 ms and non-Present COM calls
+above 10 ms, up to 128 lines per bridge. These diagnostic logs identify blocking
+candidates, not GPU execution time. Set `WRC4_LOG_WINDOW_FOCUS=1` to separate
+real focus changes from active driving in timing analysis.
