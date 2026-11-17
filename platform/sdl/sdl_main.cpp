@@ -550,7 +550,7 @@ constexpr const char* kSwitchDataDir = "sdmc:/switch/wrc4";
 #endif
 
 #if defined(WRC4_SWITCH_DXVK)
-namespace switch_platform { bool check_c11_abis(); int run_dx11_preflight(); void start_dx11_startup_watchdog(); }
+namespace switch_platform { bool check_c11_abis(); void start_dx11_startup_watchdog(); }
 #endif
 
 int main(int argc, char** argv) {
@@ -801,12 +801,10 @@ int main(int argc, char** argv) {
     }
 #if defined(WRC4_SWITCH_DXVK)
     if (const char* test = std::getenv("WRC4_DX11_PREFLIGHT_ONLY"); test && std::strcmp(test, "0")) {
-        // Keep game pipeline replay and HUD draws out of the isolated GPU test.
-        setenv("DXVK_PIPELINE_WARMUP", "", 1);
-        setenv("DXVK_PIPELINE_RECORD", "", 1);
-        setenv("DXVK_SHADER_CACHE_NAME", "preflight", 1);
-        setenv("DXVK_HUD", "", 1);
-        return switch_platform::run_dx11_preflight();
+        const char* message = "DX11 preflight is not part of the D3D9 game; use the standalone graphics probe NRO";
+        rt::log("%s", message);
+        std::fprintf(stderr, "%s\n", message);
+        return 2;
     }
 #endif
     SDL_AddEventWatch(lifecycle_watch, nullptr);

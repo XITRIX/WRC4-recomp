@@ -72,22 +72,22 @@ A clean Finland/Ouninpohja run omitted screenshot and input-file polling and use
 local temporary storage. Native priority diagnostics showed no application errors.
 The user drove and paused on track, reporting no long freezes but a generally
 struggling/less smooth feel. A 70-second driving window (CSV390–460) averaged
-59.41 FPS, p99 37.70 ms, maximum 101.14 ms, with59 intervals over33.3 ms;
-slowest1% averaged16.69 FPS. Native Present averaged3.88 ms. This still fails
-the smooth-racing goal. The run ended at its900-second diagnostic deadline,
-not a crash. Final counters:81 queued/ready,915 skipped, zero failures; two
-unknown-proxy warnings near runtime870 s remain to investigate. Evidence:
+59.41 FPS, p99 37.70 ms, maximum 101.14 ms, with 59 intervals over 33.3 ms;
+slowest 1% averaged 16.69 FPS. Native Present averaged 3.88 ms. This still fails
+the smooth-racing goal. The run ended at its 900-second diagnostic deadline,
+not a crash. Final counters: 81 queued/ready, 915 skipped, zero failures; two
+unknown-proxy warnings near runtime 870 s remain to investigate. Evidence:
 `build/evidence/clean-finland-dxvk-cap/`.
 
-A later host snapshot showed substantial background activity (load average135,
-CPU idle15–39% across two samples), but healthy reported memory pressure and no
+A later host snapshot showed substantial background activity (load average 135,
+CPU idle 15–39% across two samples), but healthy reported memory pressure and no
 swap traffic during the sample. It does not establish CPU contention during the
 earlier driving window. No system services or security settings were changed.
 DXVK's source warns that its internal presentation-worker limiter has poor frame
 pacing. An opt-in application-boundary deadline limiter is now built for comparison,
 with the internal limiter disabled during that trial. It never catches up after a
 missed deadline or rescales guest time. Deterministic overrun/wake/disable tests
-pass; the first runtime trial logged only53–55 FPS during active scene presentation
+pass; the first runtime trial logged only 53–55 FPS during active scene presentation
 and did not justify promotion to the default. Different scene/focus intervals
 prevent a controlled same-stage comparison. Slow COM-call and proxy-lock
 wait diagnostics are opt-in and bounded. The tested app default remains the
@@ -101,15 +101,34 @@ and positive roles use USER_INITIATED. The earlier negative-priority mapping to
 UTILITY/BACKGROUND was a regression: it changed resource/I/O policy, while these
 Win32 requests change CPU priority only. Diagnostics identified an affected real
 asset loader. The relative mapping preserves ordinary I/O policy; exact scheduler
-equivalence is not claimed. It passes the updated10-case module suite and is
+equivalence is not claimed. It passes the updated 10-case module suite and is
 built/packaged; new gameplay validation is pending while the requested parallel
-Switch2 compilation makes clean Mac benchmarking impractical. Main/native callback threads receive no automatic boost. Adopted
+Switch 2 compilation makes clean Mac benchmarking impractical. Main/native callback threads receive no automatic boost. Adopted
 SDL/CoreAudio threads reject guest priority mutations to preserve host-managed
 roles. Invalid/finished handles and unsupported roles/platforms fail explicitly.
 Synthetic tests cover real Apple QoS changes/restoration, deferred/suspended
 requests, every mapped QoS class/relative offset, foreign role preservation,
 errors and stdcall behavior. This implements
 the observed API requests; it is not evidence that remaining frame tails are fixed.
+
+An isolated Mac registry-lock candidate is committed on `codex/mac-com-registry`
+(`bf09104`), not yet integrated into the production/Switch source tree. Proxy
+publication no longer holds the registry mutex across guest allocation/vtable
+creation, and a dedicated registry mutex separates lookups from texture/buffer
+staging copies. The actual-header concurrency tests pass with and without C++
+exceptions; the previous shared-lock baseline fails the blocked-staging progress
+check. An isolated native build reused only WRC4's unchanged compiled guest
+archive and compiled zero guest units. Its signed package contains no game data.
+
+Muted Australia SS1 inspection shows the car, road, shadows and scenery. An
+8-second throttle input was sent, but the subsequent GUI screenshot timed out,
+so movement is not independently established from that inspection. Under concurrent
+Switch compilation, runtime200–213 averaged57.14 FPS, p99 27.61 ms and maximum
+32.25 ms; runtime200–230 also contained a176.59 ms spike coincident with a GUI
+screenshot attempt. That coincidence does not prove causation or justify dropping
+the spike. This is not a stable full-race result. Evidence is private under
+`build/evidence/registry-lock-muted-australia/`. The test ended at its bounded
+600-second deadline. The user subsequently confirmed sound is okay again.
 
 A foreground race thread sample identifies two public D3DX vector transforms
 on the critical worker path. Narrow native Coord/Normal overrides are built and

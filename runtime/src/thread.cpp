@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
 #include <setjmp.h>
 #if defined(__APPLE__)
 #include <pthread/qos.h>
@@ -390,7 +391,13 @@ void trace_thread_scheduling(uint32_t id, const char* event, int32_t requested,
     }
     int policy = -1;
     sched_param scheduling{};
+#if defined(__SWITCH__)
+    // libnx/libounce expose thread creation attributes, not the POSIX query.
+    // Keep this diagnostic explicitly unavailable without changing requests.
+    const int scheduling_error = ENOTSUP;
+#else
     const int scheduling_error = pthread_getschedparam(host, &policy, &scheduling);
+#endif
     const uint32_t entry = t->entry ? t->entry : (t->foreign ? 0 : recomp_image_info.entry);
 #if defined(__APPLE__)
     qos_class_t qos = QOS_CLASS_UNSPECIFIED;

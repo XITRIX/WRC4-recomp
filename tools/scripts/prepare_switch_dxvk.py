@@ -13,7 +13,8 @@ SWITCH2 = '--switch2' in sys.argv
 DEST = ROOT / ('build/src/dxvk-switch2' if SWITCH2 else 'build/src/dxvk-switch')
 BUILD = ROOT / ('build/dxvk/switch2' if SWITCH2 else 'build/dxvk/switch-dx11')
 SDK = Path(os.environ.get('DEVKITPRO', '/opt/devkitpro'))
-DEPS = ROOT / ('build/deps/switch2' if SWITCH2 else 'build/deps/switch-nvk')
+DEPS = Path(os.environ.get('WRC4_DEPS_PREFIX', str(
+    ROOT / ('build/deps/switch2' if SWITCH2 else 'build/deps/switch-nvk'))))
 NX_ROOT = SDK / 'libounce' if SWITCH2 else ROOT / 'build/nvk-sdk/root/opt/devkitpro/libnx'
 PATCHES = sorted((ROOT / 'third_party/patches/dxvk-switch').glob('*.patch'))
 AR = str(SDK / 'devkitA64/bin/aarch64-none-elf-ar')
@@ -32,7 +33,7 @@ def main():
             return str(path)
         script = f'CREATE {archive_path(output)}\n' + ''.join(f'ADDLIB {archive_path(p)}\n' for p in libraries) + 'SAVE\nEND\n'
         subprocess.run([AR, '-M'], input=script, text=True, check=True)
-        print('Merged native D3D9/D3D11/DXGI and internal libraries:', output)
+        print('Merged configured native DXVK and internal libraries:', output)
         return
     if not (BASE / '.wrc4-stamp').exists():
         raise SystemExit('Run tools/scripts/prepare_sources.sh first')

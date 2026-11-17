@@ -3,7 +3,7 @@
 # D3D9 -> DXVK -> NVK. WRC4_SWITCH_DXVK=OFF retains D3D9/deko3d.
 if(WRC4_SWITCH_DXVK)
   add_executable(wrc4 platform/sdl/sdl_main.cpp platform/switch/switch_platform.cpp
-    platform/switch/dxvk_checks.cpp platform/switch/dxvk_preflight.cpp
+    platform/switch/dxvk_checks.cpp
     platform/switch/dxvk_watchdog.cpp)
   target_compile_definitions(wrc4 PRIVATE WRC4_SWITCH_DXVK=1)
   target_compile_definitions(wrc4_shims PRIVATE WRC4_SWITCH_DXVK=1)
@@ -40,15 +40,6 @@ else()
   set(_nro_name "WRC 4 DX9 fallback")
 endif()
 nx_generate_nacp(wrc4.nacp NAME "${_nro_name}" AUTHOR "WRC4Recomp" VERSION "${WRC4_VERSION}")
-# The icon is the game's own wrc4.ico (game data, not committed) as the 256x256
-# JPEG elf2nro takes, converted with macOS sips; libnx's default icon otherwise.
-set(_nro_icon)
-find_program(WRC4_SIPS sips NO_CMAKE_FIND_ROOT_PATH)
-if(WRC4_SIPS AND EXISTS "${WRC4_GAME_DIR}/wrc4.ico")
-  execute_process(COMMAND "${WRC4_SIPS}" -s format jpeg -z 256 256 "${WRC4_GAME_DIR}/wrc4.ico"
-    --out "${CMAKE_BINARY_DIR}/wrc4-icon.jpg" OUTPUT_QUIET ERROR_QUIET)
-endif()
-if(EXISTS "${CMAKE_BINARY_DIR}/wrc4-icon.jpg")
-  set(_nro_icon ICON "${CMAKE_BINARY_DIR}/wrc4-icon.jpg")
-endif()
-nx_create_nro(wrc4 NACP wrc4.nacp ${_nro_icon})
+# Use the SDK's licensed default icon. Original installation icons must never
+# become embedded data in the source-only executable package.
+nx_create_nro(wrc4 NACP wrc4.nacp)

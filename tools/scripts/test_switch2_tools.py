@@ -34,6 +34,33 @@ class Switch2Tools(unittest.TestCase):
             self.assertNotEqual(result.returncode,0)
             self.assertEqual(source.read_bytes(),b'unrelated\nchanged\nthree\n')
 
+    def test_game_helper_uses_isolated_overlay_and_caps_jobs(self):
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory(prefix='wrc4 helper ') as tmp:
+            root=Path(tmp)
+            scripts=root/'tools/scripts';scripts.mkdir(parents=True)
+            shutil.copyfile(SCRIPTS/'build_switch2.sh',scripts/'build_switch2.sh')
+            (root/'generated').mkdir();(root/'generated/sources.txt').write_text('synthetic.c\n')
+            sdk=root/'sdk';(sdk/'libounce/cmake').mkdir(parents=True)
+            (sdk/'libounce/cmake/Switch2.cmake').write_text('# synthetic SDK seam\n')
+            commands=root/'commands';commands.mkdir()
+            log=root/'calls.txt'
+            for name in ('cmake','python3','ninja'):
+                f=commands/name
+                f.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$CALL_LOG"\n')
+                f.chmod(0o755)
+            build=root/'isolated-output';deps=root/'read-only-deps'
+            env=dict(os.environ,DEVKITPRO=str(sdk),CALL_LOG=str(log),
+                     PATH=str(commands)+os.pathsep+os.environ['PATH'],WRC4_BUILD_JOBS='16',
+                     WRC4_SWITCH2_BUILD_DIR=str(build),WRC4_SWITCH2_BASE_DEPS=str(deps))
+            subprocess.run(['bash',str(scripts/'build_switch2.sh'),'game'],env=env,check=True)
+            calls=log.read_text()
+            self.assertIn('--preset switch2 -B '+str(build),calls)
+            self.assertIn('-DWRC4_DEPS_DIR='+str(deps),calls)
+            self.assertIn('--target wrc4_nro -j2',calls)
+            self.assertIn('--build-dir '+str(build),calls)
+
     @staticmethod
     def make_build(root, platform='switch2'):
         build=root/('build/switch2' if platform=='switch2' else 'build/switch-dxvk')
@@ -64,6 +91,23 @@ class Switch2Tools(unittest.TestCase):
                     self.assertFalse(manifest['game_data_included'])
                     self.assertFalse(manifest['hardware_tested'])
                     self.assertNotIn('v1.1',z.read('switch/wrc4/README.txt').decode())
+
+    def test_media_overlay_notices_are_included_without_libraries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);build=self.make_build(root)
+            cache=build/'CMakeCache.txt'
+            with cache.open('a') as out:
+                for key,name in [('WRC4_FAUDIO_DIR','audio'),('WRC4_FFMPEG_DIR','video')]:
+                    prefix=root/name;(prefix/'share/licenses').mkdir(parents=True)
+                    (prefix/'share/licenses/NOTICE').write_text(name+' public license')
+                    (prefix/'lib').mkdir();(prefix/'lib/private.a').write_bytes(b'not a notice')
+                    out.write(key+':PATH='+str(prefix)+'\n')
+            with patch.object(package,'ROOT',root),contextlib.redirect_stdout(io.StringIO()):
+                archive=package.main(['--platform','switch2'])
+            with zipfile.ZipFile(archive) as z:
+                self.assertEqual(z.read('switch/wrc4/licenses/faudio/NOTICE'),b'audio public license')
+                self.assertEqual(z.read('switch/wrc4/licenses/ffmpeg/NOTICE'),b'video public license')
+                self.assertFalse(any(name.endswith('.a') for name in z.namelist()))
 
     def test_native_diagnostics_have_distinct_names_and_no_game_requirement(self):
         with tempfile.TemporaryDirectory() as tmp:

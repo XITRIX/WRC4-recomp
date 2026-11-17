@@ -79,16 +79,32 @@ def main(argv=None):
                  'Supply your own Steam game folder at sdmc:/switch/wrc4/WRC 4\n'
                  'The folder must contain WRC4.exe, Engine.dll, LauncherDialogDLL.dll,\n'
                  'steam_api.dll and the original assets. This archive contains no game data.\n'
+                 'Supply the matching original d3dx9_43.dll separately in that folder;\n'
+                 'tools/extract_directx.py extracts it from your own DirectX CABs.\n'
                  'Rendering and gameplay still require hardware validation.\n')
     payload = {app: data, 'README.txt': text.encode(),
                'build-manifest.json': (json.dumps(manifest, indent=2) + '\n').encode()}
     dxvk = ROOT / ('build/src/dxvk-switch2' if is_switch2 else 'build/src/dxvk-switch') / 'LICENSE'
     if dxvk.is_file():
         payload['licenses/DXVK-LICENSE'] = notice(dxvk)
-    deps = ROOT / ('build/deps/switch2/share/licenses' if is_switch2 else 'build/deps/switch-nvk/share/licenses')
-    for file in sorted(deps.rglob('*')):
-        if file.is_file():
-            payload['licenses/deps/' + file.relative_to(deps).as_posix()] = notice(file)
+    default_deps = ROOT / ('build/deps/switch2' if is_switch2 else 'build/deps/switch-nvk')
+    # Overlay prefixes are independent build inputs. Only their text notice
+    # directories enter the package, never libraries, runtime DLLs or assets.
+    prefixes = [('deps', default_deps)]
+    for key, label in [('WRC4_DEPS_DIR', 'base-deps'), ('WRC4_FAUDIO_DIR', 'faudio'),
+                       ('WRC4_FFMPEG_DIR', 'ffmpeg')]:
+        if cache.get(key):
+            prefixes.append((label, Path(cache[key])))
+    seen = set()
+    for label, prefix in prefixes:
+        deps = prefix / 'share/licenses'
+        identity = deps.resolve()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        for file in sorted(deps.rglob('*')):
+            if file.is_file():
+                payload['licenses/' + label + '/' + file.relative_to(deps).as_posix()] = notice(file)
     sdk = args.devkitpro
     if not sdk and not is_switch2:
         sdk = ROOT / 'build/nvk-sdk/root/opt/devkitpro'

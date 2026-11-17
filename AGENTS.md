@@ -19,6 +19,16 @@ config/modules.json before changing the lift/runtime.
 - Packaging must use an allowlist and must not include game data. See the shared
   Switch packager and its tests. No Dirt2 shader packs or guest-address patches.
 
+## Current testing preference
+
+The user interrupted an audible Mac test during a call, then explicitly said
+sound is fine again. Speaker tests may use the saved low in-game volume already
+confirmed comfortable; do not change system/call volume. Automated console
+launch remains outside the current build-and-copy request. CUA `getApp` may
+launch a closed game without runner settings; automatic approval review rejected
+that optional binding during the muted-call test. Prefer the purpose-built native
+test channels and verify the active process before UI inspection.
+
 ## Implementation
 
 The default registry in `config/modules.json` lifts WRC4.exe, Engine.dll,
