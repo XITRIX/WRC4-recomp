@@ -16,7 +16,12 @@ the bridge explicitly sets sample times, lengths, sync/preroll and discontinuity
 flags. This catches replacing a renderer's custom allocator with unrelated
 samples, which can return successful Receive while its texture handoff stays
 empty. The test also checks decoded stereo float PCM, timestamps,
-pause/resume, seeking, EOF completion and teardown. SDL device output is
+pause/resume, seeking, EOF completion and teardown. Its renderer rejects new
+samples after EOF until a paired BeginFlush/EndFlush and NewSegment resets it.
+Completion is notified synchronously before EndOfStream returns, exercising an
+immediate application restart against an in-flight streaming callback. Every
+seek/restart must preserve the allocator, reset stream timestamps and mark the
+first sample discontinuous. SDL device output is
 replaced by a PCM tap. It verifies data delivery, not physical speakers or the
 game's actual texture renderer. Decoded frame previews stay beneath ignored
 `build/video-tests`; do not include them in source archives or CI artifacts.
