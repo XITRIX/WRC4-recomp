@@ -1271,11 +1271,10 @@ struct Staging {
 
 std::map<std::pair<uint32_t, uint32_t>, Staging> g_locks;  // (proxy, subresource) -> staging
 
-// SYSTEMMEM resources: Windows keeps their memory mapped, and games rely on
-// the locked pointer staying valid after UnlockRect (WRC 4 hands it to Bink
-// as a video plane and writes into it every frame). Each subresource gets a
-// persistent guest shadow returned by every lock; the shadow is copied into
-// the host resource at unlock and before UpdateTexture/UpdateSurface reads it.
+// SYSTEMMEM resources keep persistent guest shadows for clients that retain
+// mapped storage as video buffers across unlocks. Each subresource returns the
+// same shadow on subsequent locks; it is copied into the host resource at unlock
+// and before UpdateTexture/UpdateSurface reads it.
 struct Shadow {
     uint32_t guest = 0, size = 0;
     uint32_t row_pitch = 0, rows = 0, row_bytes = 0;
@@ -1318,10 +1317,25 @@ void copy_rows(uint8_t* dst, const uint8_t* src, const Staging& s) {
 uint32_t begin_staging(Staging& s, void* host_bits, DWORD flags) {
     s.host = static_cast<uint8_t*>(host_bits);
     s.readonly = (flags & D3DLOCK_READONLY) != 0;
-    const uint32_t size = (s.slices - 1) * s.slice_pitch + (s.rows - 1) * s.row_pitch + s.row_bytes;
-    if (!s.persistent) s.guest = rt::heap_alloc(size);
+    const uint64_t size = uint64_t(s.slices - 1) * s.slice_pitch + uint64_t(s.rows - 1) * s.row_pitch + s.row_bytes;
+    if (!size || size > UINT32_MAX || !host_bits) return 0;
+    if (!s.persistent) s.guest = rt::heap_alloc(uint32_t(size));
+    if (!s.guest) return 0;
     if (!(flags & D3DLOCK_DISCARD)) copy_rows(rt::host_ptr(s.guest), s.host, s);
     return s.guest;
+}
+
+bool clear_lock_output(uint32_t address, uint32_t size) {
+    if (address < 0x10000 || uint64_t(address) + size > (uint64_t(1) << 32)) return false;
+    for (uint64_t at = address, end = at + size; at < end;) {
+        const auto region = rt::vm_query(uint32_t(at));
+        if (region.free || !region.committed || !region.size) return false;
+        const uint64_t next = uint64_t(region.base) + region.size;
+        if (next <= at) return false;
+        at = std::min(end, next);
+    }
+    std::memset(rt::host_ptr(address), 0, size);
+    return true;
 }
 
 void end_staging(const Staging& s) {
@@ -1345,25 +1359,17 @@ void shape_rect(Staging& s, const D3DSURFACE_DESC& d, const RECT* r, uint32_t pi
 template <typename LockFn, typename UnlockFn>
 HRESULT lock_rect(uint32_t proxy, uint32_t sub, uint32_t guest_lr, const D3DSURFACE_DESC& desc, const RECT* rect,
                   DWORD flags, LockFn&& lock, UnlockFn&& unlock) {
+    if (!clear_lock_output(guest_lr, 8)) return D3DERR_INVALIDCALL;
     D3DLOCKED_RECT lr{};
     const HRESULT hr = lock(&lr, flags);
     if (FAILED(hr)) {
-        // The game does not check LockRect: it copies through pBits regardless,
-        // and a stale pointer there crashed it (writing to guest 0x2800 after a
-        // Reset on iPad). Hand it scratch memory; the matching unlock drops it.
+        // A failed lock establishes no lock lifetime. D3DX checks this HRESULT
+        // and does not call UnlockRect, so retaining scratch here leaked one
+        // movie-sized allocation per frame.
         static std::atomic<int> logged{0};
         if (logged++ < 20)
             rt::log("d3d9: LockRect %08X/%X %ux%u fmt %u pool %u usage %X flags %X failed: %08X", proxy, sub, desc.Width,
                     desc.Height, desc.Format, desc.Pool, desc.Usage, flags, uint32_t(hr));
-        Staging s;
-        const uint32_t row = std::max<uint32_t>(16, desc.Width * 16);  // generous: up to 128-bit texels
-        shape_rect(s, desc, rect, row);
-        s.guest = rt::heap_alloc((s.slices - 1) * s.slice_pitch + (s.rows - 1) * s.row_pitch + s.row_bytes + 16, true);
-        s.commit = [](const Staging&) { return HRESULT(D3D_OK); };
-        wr32(guest_lr, s.row_pitch);
-        wr32(guest_lr + 4, s.guest);
-        std::lock_guard lk(g_mu);
-        g_locks[{proxy, sub}] = std::move(s);
         return hr;
     }
     Staging s;
@@ -1373,7 +1379,8 @@ HRESULT lock_rect(uint32_t proxy, uint32_t sub, uint32_t guest_lr, const D3DSURF
         // DXVK renames the mapping on every DISCARD lock, so a pointer held across
         // the game's lock span (while other threads use the device) can go stale.
         unlock();
-        s.guest = rt::heap_alloc((s.slices - 1) * s.slice_pitch + (s.rows - 1) * s.row_pitch + s.row_bytes);
+        const uint64_t size = uint64_t(s.rows - 1) * s.row_pitch + s.row_bytes;
+        if (!size || size > UINT32_MAX || !(s.guest = rt::heap_alloc(uint32_t(size)))) return E_OUTOFMEMORY;
         s.commit = [lock, unlock](const Staging& st) mutable {
             D3DLOCKED_RECT l{};
             HRESULT h = lock(&l, D3DLOCK_DISCARD | D3DLOCK_NOSYSLOCK);
@@ -1392,12 +1399,19 @@ HRESULT lock_rect(uint32_t proxy, uint32_t sub, uint32_t guest_lr, const D3DSURF
     if (desc.Pool == D3DPOOL_SYSTEMMEM && !rect) {
         // Whole-level lock of a SYSTEMMEM resource: persistent shadow.
         std::lock_guard lk(g_mu);
+        const uint64_t size = uint64_t(s.rows - 1) * s.row_pitch + s.row_bytes;
+        auto existing = g_shadows_sys.find({proxy, sub});
+        uint32_t replacement = 0;
+        if (!size || size > UINT32_MAX || !lr.pBits) { unlock(); return E_OUTOFMEMORY; }
+        if (existing == g_shadows_sys.end() || !existing->second.guest || existing->second.size < size) {
+            replacement = rt::heap_alloc(uint32_t(size), true);
+            if (!replacement) { unlock(); return E_OUTOFMEMORY; }
+        }
         Shadow& sh = g_shadows_sys[{proxy, sub}];
-        const uint32_t size = (s.rows - 1) * s.row_pitch + s.row_bytes;
-        if (!sh.guest || sh.size < size) {
+        if (replacement) {
             if (sh.guest) rt::heap_free(sh.guest);
-            sh.guest = rt::heap_alloc(size, true);
-            sh.size = size;
+            sh.guest = replacement;
+            sh.size = uint32_t(size);
         }
         sh.row_pitch = s.row_pitch;
         sh.rows = s.rows;
@@ -1413,6 +1427,7 @@ HRESULT lock_rect(uint32_t proxy, uint32_t sub, uint32_t guest_lr, const D3DSURF
         s.persistent = true;
     }
     const uint32_t g = begin_staging(s, lr.pBits, flags);
+    if (!g) { unlock(); return E_OUTOFMEMORY; }
     if (std::getenv("WRC4_LOG_LUM") && desc.Format == D3DFMT_A16B16G16R16F && desc.Width == 1 && desc.Height == 1) {
         uint16_t h[4];
         std::memcpy(h, rt::host_ptr(g), 8);
@@ -1553,9 +1568,10 @@ void cube_unlock(X86* c) {
 }
 
 // Volumes: D3DLOCKED_BOX { RowPitch, SlicePitch, pBits }.
-template <typename LockFn>
+template <typename LockFn, typename UnlockFn>
 HRESULT lock_box(uint32_t proxy, uint32_t sub, uint32_t guest_lb, const D3DVOLUME_DESC& d, const D3DBOX* box, DWORD flags,
-                 LockFn&& lock) {
+                 LockFn&& lock, UnlockFn&& unlock) {
+    if (!clear_lock_output(guest_lb, 12)) return D3DERR_INVALIDCALL;
     D3DLOCKED_BOX lb{};
     const HRESULT hr = lock(&lb);
     if (FAILED(hr)) return hr;
@@ -1570,6 +1586,7 @@ HRESULT lock_box(uint32_t proxy, uint32_t sub, uint32_t guest_lb, const D3DVOLUM
     s.row_bytes = std::min(s.row_pitch, (w + fi.bw - 1) / fi.bw * fi.bytes);
     s.slices = std::max(1u, depth);
     const uint32_t g = begin_staging(s, lb.pBits, flags);
+    if (!g) { unlock(); return E_OUTOFMEMORY; }
     wr32(guest_lb, s.row_pitch);
     wr32(guest_lb + 4, s.slice_pitch);
     wr32(guest_lb + 8, g);
@@ -1585,7 +1602,8 @@ void vol_lock(X86* c) {  // IDirect3DVolume9::LockBox(D3DLOCKED_BOX*, const D3DB
         D3DVOLUME_DESC d{};
         self->GetDesc(&d);
         const D3DBOX* b = a.ptr<const D3DBOX>(2);
-        hr = lock_box(a[0], 0, a[1], d, b, a[3], [&](D3DLOCKED_BOX* lb) { return self->LockBox(lb, b, a[3]); });
+        hr = lock_box(a[0], 0, a[1], d, b, a[3], [&](D3DLOCKED_BOX* lb) { return self->LockBox(lb, b, a[3]); },
+                      [&] { return self->UnlockBox(); });
     }
     c->eax = uint32_t(hr);
     c->esp += 4 * 5;
@@ -1604,7 +1622,8 @@ void voltex_lock(X86* c) {  // IDirect3DVolumeTexture9::LockBox(level, D3DLOCKED
         D3DVOLUME_DESC d{};
         self->GetLevelDesc(a[1], &d);
         const D3DBOX* b = a.ptr<const D3DBOX>(3);
-        hr = lock_box(a[0], a[1], a[2], d, b, a[4], [&](D3DLOCKED_BOX* lb) { return self->LockBox(a[1], lb, b, a[4]); });
+        hr = lock_box(a[0], a[1], a[2], d, b, a[4], [&](D3DLOCKED_BOX* lb) { return self->LockBox(a[1], lb, b, a[4]); },
+                      [&] { return self->UnlockBox(a[1]); });
     }
     c->eax = uint32_t(hr);
     c->esp += 4 * 6;
