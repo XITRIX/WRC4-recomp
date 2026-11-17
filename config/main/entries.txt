@@ -19,6 +19,11 @@
 # atexit list and calls it at 0x00635BDE (return 0x00635BE0). Original
 # bytes are RET followed by fifteen INT3 alignment bytes.
 00E203D0
+# Switch 2 name entry: CML_ZEditText virtual slot 15 at 0x00EDEAD0
+# points here. Native caller 0x00C05F2F selects [vtable+0x3C] and
+# returns to 0x00C05F31. The original routine ends in RET 8 at
+# 0x00C03C71, followed by INT3 padding before the next 0x00C03C80 entry.
+00C03B60
 # Native asset setup: CRT formatter switch table 0x0063B3BB selected by
 # the indirect jump at 0x0063A939; this shared formatting case was missing.
 0063AB43

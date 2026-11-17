@@ -11,8 +11,9 @@ changed. At the bottom, **Don't show on launch** remembers whether to skip the
 screen. **Start** saves and starts the game. Hold **−** while opening the NRO to
 show the screen again regardless of that preference. The preference is private
 `launcher.ini`, separate from the original game's private `Config.ini`.
-The screen is being built/tested on Switch 2; a successful compile alone does
-not establish correct device interaction or graphics support.
+The user confirms that the screen opens on Switch 2; Start and a successful
+1920×1080 game-device reset are logged. Hide-preference/Minus and AA/VSync
+round trips still need hardware tests.
 
 The first run creates the original launcher's private `Config.ini` with a
 1920×1080 render size and a 60 Hz preference. The original game reads these

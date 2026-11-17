@@ -1,5 +1,23 @@
 # WRC4 port status
 
+Latest Switch 2 device result: the user confirms that Borealis opens and Start
+advances beyond the publisher/legal logos. The log records successful handoff
+to a 1920×1080 D3D9 device/reset and original menu-background delivery. Name-entry
+interaction then stops at an unregistered original text-edit-control virtual
+method, `00C03B60` (caller return `00C05F31`), before any logged native keyboard
+request. RTTI/vtable evidence identifies `CML_ZEditText`, slot 15; the method
+performs a 2D coordinate transform and returns with two arguments cleaned up.
+The supplemental lift adds this one function/76 instructions with zero
+unsupported sites; all 527 protected base source/header hashes and all 561
+existing supplemental bodies are unchanged. Supplemental, call-flags and entry
+precedence regressions pass. A bounded audit confirms all 18 methods in this
+observed text-edit vtable are now registered, as is the added method's sole
+direct callee. The incremental Switch 2 build passes; replacement NRO SHA-256 is
+`e8e344102bc837286fc277bfdec73ecf214b9102e8597a9ea7f21069b8857b0b`.
+Device name-entry validation of this replacement is pending.
+No keyboard-applet workaround is justified by this crash log. Evidence remains private under
+`build/evidence/switch2-startup-crash/20261117T173150Z/`.
+
 Switch 2 hardware checkpoint, November 17: the complete O2 build and the
 user-owned game installation were copied separately and verified by full remote
 SHA-256 readback. The first title-takeover launch initializes all four original
@@ -22,14 +40,17 @@ then FFmpeg rejects `sdmc:` as an unsupported URL protocol for `Bigben.WMV`.
 The media input now uses a read-only stdio AVIO adapter, preserving native device
 paths and 64-bit seek/size semantics. Original logo/menu/intro decode, EOF/seek,
 ASan/UBSan, native colon-path reproduction, descriptor ownership and DirectShow
-allocator/restart tests pass. Device validation of this next build is pending.
+allocator/restart tests pass. The subsequent hardware run confirms decoding
+and delivery of the publisher, intro and menu-background videos.
 Evidence: `build/evidence/switch2-startup-crash/20261117T161611Z/`.
 
 The original PC graphics/resolution options belong to its separate launcher.
 Switch builds now add a Borealis prelaunch screen with 720p/1080p, VSync and
 Off/2×/4× AA, followed by Don't show on launch and Start. Holding Minus at launch
 overrides the stored hide preference. Persistence/rollback/encoding/original-file
-protection tests pass; native screen interaction still needs hardware validation.
+protection tests pass. The user confirms the native screen opens; Start and
+1080p renderer handoff are logged. Hide-preference/Minus and other option
+round trips still need device testing.
 Borealis is fully torn down and the Switch 2 VI2 layer released before DXVK starts.
 Apple still has no visible graphics launcher. See `docs/DISPLAY.md`.
 
@@ -254,8 +275,8 @@ At the user's request, their installation was copied separately to their Switch 
 ## Current default lift
 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
-The current generated registry adds 561 supplemental functions (3,793 instructions),
-giving 152,335 combined function-table entries and 7,031,911 instructions in the
+The current generated registry adds 562 supplemental functions (3,869 instructions),
+giving 152,336 combined function-table entries and 7,031,987 instructions in the
 module metadata. Selective relifting replaces 396 main-module function bodies
 across 124 copied chunks, plus 104 D3DX9 bodies across five copied chunks. Replacement instructions are recorded separately and
 are not added again to the base/supplement discovery totals. Generated entries
