@@ -49,9 +49,12 @@ captures and reports must remain local.
 For a Switch 2 diagnostic stage, preserve the existing private `env.txt` first,
 then enable `WRC4_FRAME_TIMES=1`, `WRC4_PROFILE=1` and
 `WRC4_DEKO_LOG_PERF=1`. The profiler reports guest CPU usage/affinity and read-only
-CPU, GPU and memory clock queries every ten seconds. These counters exclude
-native driver/audio/compiler workers, and Present timing is not GPU execution
-timing. Keep screenshot/input-request polling, audio captures and PC/stack/indirect
+CPU, GPU and memory clock queries every ten seconds. CPU accounting covers whole
+registered native threads, including their host API work and adopted callbacks;
+unregistered driver/audio/compiler workers are excluded. The current log's
+blanket "audio excluded" label must not be interpreted as excluding adopted
+audio-callback threads. Present timing is not GPU execution timing.
+Keep screenshot/input-request polling, audio captures and PC/stack/indirect
 sampling disabled for the baseline. Preserve resolution/AA/VSync and caches for
 comparisons, and identify the actual driving window before computing FPS.
 Do not enable `WRC4_COUNT_CALLS` on Horizon: its diagnostic detached-thread path

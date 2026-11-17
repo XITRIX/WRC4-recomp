@@ -1,5 +1,39 @@
 # WRC4 port status
 
+The user confirms that Quit closes successfully with installed build `48d9e7ca`
+and that another entire Finland stage was completed. The diagnostic run is saved
+under `build/evidence/switch2-startup-crash/quit-finland-20261117T211651Z/`:
+10,665 successful Presents, one device/thread stream, no new guest fatal or
+discovery. A representative 70–230 s CSV interval averages 32.76 FPS, median
+30.40 ms, p99 32.75 ms, maximum 44.94 ms; mean native Present time is 0.028 ms.
+The 235–274 s late interval averages 31.53 FPS, with a 139.17 ms maximum. A menu
+interval averages 59.94 FPS. This is a sustained throughput deficit during driving.
+All 28 clock snapshots report CPU 1.6896 GHz, GPU 561 MHz and memory 2.133 GHz,
+with successful queries. Affinity masks permit six CPU IDs. Registered main
+thread 260 averages 76.8% of one core across the selected 100–200 s CPU windows,
+worker 352 84.9%, and thread 268 48.2%. These are whole native-thread CPU times,
+including native API calls, not guest-instruction self time. Adopted foreign
+callbacks are registered too, so native audio work may be included despite the
+current profiler's overly broad "audio excluded" label. Unregistered native
+workers and GPU utilization are not measured. Native Present time alone does
+not rule out GPU waits in another API call.
+
+A controlled private-settings test now enables the existing COM proxy lookup
+cache plus 20 Hz native PC/LR and bounded stack sampling of rendering thread 260.
+The existing 100,000-operation cache regression passes, including retirement,
+host-address reuse and collisions. The baseline env file is backed up and the
+new 135-byte env file is verified by staged/final remote readback. No executable,
+resolution, VSync, AA, shader cache or clock setting changed. Sampling overhead
+is logged; this is a hotspot diagnostic and cache trial, not a final benchmark.
+Evidence: `controlled-cache-pc-env-deployment.json` and `frame-analysis-initial.json`
+in that run's directory. Improvement and stable 60 FPS remain unconfirmed.
+
+A bounded topology audit also confirms std::thread::hardware_concurrency returns
+zero in this SDK, while the guest shim falls back to four. Original WRC4 CPU-count
+consumers validate affinity indices; no count-derived worker-pool sizing was
+established. The inherited workerMap comment is unsupported for WRC4. Core-count
+and affinity behavior were therefore kept unchanged for the cache comparison.
+
 Fresh Switch 2 evidence is retrieved under
 `build/evidence/switch2-startup-crash/quit-finland-20261117T201442Z/`.
 The retained Finland/Quit run has no new guest fatal or discovery. The original
@@ -17,7 +51,8 @@ service retains an applet reference. Synthetic production ordering tests cover
 success, IPC failure and an unavailable service; the actual SDK build passes.
 Candidate NRO is 368,310,220 bytes, SHA-256
 `48d9e7ca14507fc02801949a1855874817dd07c31d352a26d3b8d2942743d962`.
-Console Quit verification and a measured Finland race remain pending.
+The user subsequently confirmed clean Quit; measured Finland performance remains
+pending retrieval and analysis.
 The replacement is installed and verified on Switch 2: all 32 application files
 passed verification, with full staged remote NRO SHA-256 readback before
 activation. The previous 9712 build is backed up. The three diagnostic settings,
