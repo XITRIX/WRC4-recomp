@@ -83,7 +83,7 @@ log before repeating a blocker or claiming a new milestone. Change source/config
 then relift/rebuild as needed; do not patch generated guest C to skip failures.
 Use the supplemental/selective lift tooling for observed missing code while
 preserving guest register/flag semantics. Current metadata records the
-151,774-function base plus 563 supplemental functions (3,895 instructions),
+151,774-function base plus 564 supplemental functions (3,946 instructions),
 with 400 main-module bodies replaced across 125 copied chunks and 104 D3DX9
 bodies across five copied chunks. Function-table counts are discovery metadata,
 not executed coverage. Ancillary replay controls, engine-sound authenticity, sustained stable

@@ -46,8 +46,8 @@ writes a combined source list and module registry under `generated/`.
 have conflicting preferred bases: the launcher is lifted at `0x20000000` and the
 runtime applies its HIGHLOW relocations to the original file in memory. The
 original files are never patched. D3DX9 is lifted at `0x30000000`. The current
-base lift contains 151,774 functions. The current generated registry adds 563
-supplemental functions (3,895 instructions), giving 152,337 combined function-table
+base lift contains 151,774 functions. The current generated registry adds 564
+supplemental functions (3,946 instructions), giving 152,338 combined function-table
 entries. Selective relifting replaces 400 main-module function bodies across
 125 copied chunks and 104 D3DX9 bodies across five copied chunks. Replacement instructions are not added again to the
 discovery totals; these counts include false entry points and do not measure

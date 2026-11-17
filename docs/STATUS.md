@@ -1,5 +1,41 @@
 # WRC4 port status
 
+Latest Switch 2 feedback: opening car selection and choosing Quit inside the
+game both crash. The user identifies the retained latest run as car
+selection. It stops at missing original resource callback `005187E0`, called
+from `0050112D` (return `0050112F`) through a registered resource-action record.
+The callback's original direct callee is already registered. Quit is a separate
+unresolved report: the previous-run logger failed to replace an existing backup,
+so its retained file is the stale initial boot. A new Quit log has been requested.
+The same run records `offline Steam: cannot save profile: File exists`. Offline
+Steam replacement now retains a guarded previous profile until the new file is
+installed, rolls back a failed install and recovers a lone backup before loading.
+Malformed, ambiguous or protected files are preserved, and failed saves emit no
+success callback. Production-source tests pass with native rename and simulated
+Horizon no-overwrite/failure behavior.
+The car-selection callback is now lifted: 51 instructions, zero unsupported,
+including its two LOCK XADD reference-count operations. All 536 base files,
+400 prior replacement bodies and their compiled source/header mtimes, and all
+563 previous supplemental bodies remain unchanged. XADD, call-flags and
+supplemental-lift regressions pass. The current registry contains 564 supplemental
+functions (3,946 instructions), with 152,338 combined function-table entries.
+Main and startup logs now handle Horizon rename collisions through guarded
+backup/rollback and append after safe rotation failures. Rejected aliases are
+never opened. Three synthetic tests pass, including the actual Switch 2 startup
+trace branch and refusal to write through an aliased current log.
+Evidence: `build/evidence/switch2-startup-crash/car-exit-20261117T191626Z/`.
+The SDK build and 32-file application-only package pass. NRO size is 368,310,220
+bytes, SHA-256
+`9712bff64873c4cc3578e10dd09eabbd8007d1c367e6f6ce4987102bca60dcfa`.
+The embedded authored icon is unchanged and public launcher ROMFS is 179,348
+bytes. This build addresses the observed car-selection callback and file
+handling; the separate Quit report still needs its reproduction log.
+The replacement is installed on Switch 2. All 32 application files were verified,
+including full remote NRO SHA-256 readback before activation. The previous build
+is preserved; no game-data writes or automatic launch were performed. No newer
+Quit log was available before the upload. Deployment proof:
+`build/evidence/switch2-startup-crash/car-deploy-20261117T192512Z/`.
+
 Latest profile-setup feedback: the user confirms the full-screen Switch keyboard
 opens, but its original name limit is nine characters. They also report crashes
 in both the country and portrait pickers. The current crash log and two discovered
@@ -346,8 +382,8 @@ At the user's request, their installation was copied separately to their Switch 
 ## Current default lift
 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
-The current generated registry adds 563 supplemental functions (3,895 instructions),
-giving 152,337 combined function-table entries and 7,032,013 instructions in the
+The current generated registry adds 564 supplemental functions (3,946 instructions),
+giving 152,338 combined function-table entries and 7,032,064 instructions in the
 module metadata. Selective relifting replaces 400 main-module function bodies
 across 125 copied chunks, plus 104 D3DX9 bodies across five copied chunks. Replacement instructions are recorded separately and
 are not added again to the base/supplement discovery totals. Generated entries

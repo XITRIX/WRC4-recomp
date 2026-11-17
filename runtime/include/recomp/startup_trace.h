@@ -6,11 +6,29 @@
 #include <cstdint>
 #include <fcntl.h>
 #include <unistd.h>
+#include <cstring>
+#include "recomp/log_rotation.h"
 namespace rt {
 inline void startup_trace(const char* stage, uint64_t value=0, uint64_t bytes=0, uint32_t result=0) {
     static const int fd=[] {
-        ::rename("sdmc:/switch/wrc4/startup-stage.log", "sdmc:/switch/wrc4/startup-stage.prev.log");
-        return ::open("sdmc:/switch/wrc4/startup-stage.log", O_WRONLY|O_CREAT|O_TRUNC, 0666);
+        // Fixed private SD paths only, before VFS/game initialization. The
+        // rotation helper additionally rejects non-files and hardlink aliases.
+        constexpr const char* current="sdmc:/switch/wrc4/startup-stage.log";
+        constexpr const char* previous="sdmc:/switch/wrc4/startup-stage.prev.log";
+        constexpr const char* backup="sdmc:/switch/wrc4/startup-stage.prev.log.rotate-backup";
+        logs::NativeOperations files{[](const char* name){
+            return !std::strcmp(name,"sdmc:/switch/wrc4/startup-stage.log")||
+                !std::strcmp(name,"sdmc:/switch/wrc4/startup-stage.prev.log")||
+                !std::strcmp(name,"sdmc:/switch/wrc4/startup-stage.prev.log.rotate-backup");
+        }};
+        const auto rotation=logs::rotate(current,previous,backup,files);
+        if(logs::check_current(current,files)!=0)return -1; // Never append through an alias/error.
+        const int descriptor=::open(current,O_WRONLY|O_CREAT|(rotation.fresh_file?O_TRUNC:O_APPEND),0666);
+        if(descriptor>=0&&rotation.error){
+            char warning[180];const int size=std::snprintf(warning,sizeof warning,"log rotation: %s errno=%d; preserving existing logs\n",rotation.operation,rotation.error);
+            if(size>0&&size<int(sizeof warning))::write(descriptor,warning,size);
+        }
+        return descriptor;
     }();
     if(fd<0) return;
     char line[240];

@@ -86,3 +86,10 @@ The driver name and surname use a 31-UTF16-unit limit (32 including the original
 profile terminator), raised through their original controller constructor.
 The same capacity reaches the game validator and full-screen keyboard. This
 change needs longer-name/profile round-trip testing on hardware.
+
+Main/startup logs preserve the latest prior run even on Horizon's non-replacing
+rename API. Rotation failures preserve existing bytes; unsafe file aliases are
+not opened. Offline Steam statistics use guarded replacement with rollback and
+interrupted-backup recovery, so repeated saves no longer require overwriting a
+file through Horizon rename. These paths have production-source synthetic tests;
+console save/reload and clean in-game Quit still require hardware validation.

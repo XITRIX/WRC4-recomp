@@ -31,6 +31,7 @@
 #include "../platform.h"
 #include "recomp/host.h"
 #include "recomp/startup_trace.h"
+#include "recomp/log_rotation.h"
 #include "../../shims/vfs.h"
 #include "../../shims/shim.h"
 #include "../../shims/input/host_input.h"
@@ -359,21 +360,35 @@ void* game_main(void*) {
 // registers, DXVK) into <data>/wrc4.log as well: on iOS the console is gone
 // unless a debugger is attached.
 void tee_stderr(const std::string& path) {
+    if(!vfs::writable_host_path(path)) {
+        std::fprintf(stderr,"Cannot open protected log destination: %s\n",path.c_str());return;
+    }
+    const auto previous=path.substr(0,path.size()-4)+".prev.log";
+    const auto backup=previous+".rotate-backup";
+    rt::logs::NativeOperations files{[](const char* name){return vfs::writable_host_path(name);}};
+    const auto rotation=rt::logs::rotate(path.c_str(),previous.c_str(),backup.c_str(),files);
+    if(rt::logs::check_current(path.c_str(),files)!=0)return;
 #if defined(SDL_PLATFORM_SWITCH)
     // No console and no pipes on Horizon: stderr goes straight to the file
     // (line buffered, so a crash keeps everything before it).
-    std::rename(path.c_str(), (path.substr(0, path.size() - 4) + ".prev.log").c_str());
     // Allow capture snapshots through this same handle: HOS refuses a second
     // read handle while the log is open for writing.
-    if (std::freopen(path.c_str(), "w+", stderr)) std::setvbuf(stderr, nullptr, _IOLBF, 0);
+    if (std::freopen(path.c_str(), rotation.fresh_file?"w+":"a+", stderr)) {
+        std::setvbuf(stderr, nullptr, _IOLBF, 0);
+        if(rotation.error)std::fprintf(stderr,"log rotation: %s: %s; %s\n",rotation.operation,std::strerror(rotation.error),rotation.fresh_file?"latest previous retained":"appending current without truncation");
+    }
     return;
 #endif
     int fds[2];
     const int console = dup(STDERR_FILENO);
     // Keep the previous run's log: a crash is often only looked at after a relaunch.
-    std::rename(path.c_str(), (path.substr(0, path.size() - 4) + ".prev.log").c_str());
-    FILE* file = std::fopen(path.c_str(), "w");
-    if (!file || console < 0 || pipe(fds) != 0) return;
+    FILE* file = std::fopen(path.c_str(), rotation.fresh_file?"w":"a");
+    if (!file || console < 0 || pipe(fds) != 0) {
+        if(file)std::fclose(file);
+        if(console>=0)close(console);
+        return;
+    }
+    if(rotation.error)std::fprintf(file,"log rotation: %s: %s; %s\n",rotation.operation,std::strerror(rotation.error),rotation.fresh_file?"latest previous retained":"appending current without truncation");
     dup2(fds[1], STDERR_FILENO);
     close(fds[1]);
     std::thread([in = fds[0], console, file] {

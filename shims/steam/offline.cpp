@@ -6,6 +6,8 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -14,24 +16,33 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "../shim.h"
 #include "../vfs.h"
 
 using namespace shim;
+#if defined(WRC4_TEST_STEAM_RENAME)
+namespace shim::steam_test {int commit_failures=0,rollback_failures=0,preserve_failures=0;}
+#endif
 namespace {
 constexpr uint32_t kAppId = 256330;
 // Synthetic local profile; never used as an authenticated online identity.
 constexpr uint64_t kLocalUser = 0x0110000100000001ull;
 constexpr uint32_t kStatsReceived=1101,kStatsStored=1102,kAchievementStored=1103;
+constexpr uint64_t kMaxProfileBytes=16u<<20;
+constexpr size_t kMaxProfileRecords=100000;
 struct Stat { bool floating=false; uint32_t bits=0; };
 struct Rate { double count=0, seconds=0; };
 struct Event { uint32_t id; std::string name; uint32_t current=0,maximum=0; };
 std::mutex g_mu;
 bool g_initialized=false,g_stats_ready=false;
+bool g_profile_valid=true;
 uint32_t g_stats=0,g_utils=0,g_user=0,g_apps=0;
 std::chrono::steady_clock::time_point g_started;
 std::filesystem::path g_profile;
@@ -59,35 +70,110 @@ uint32_t string_pointer(const std::string& s) {
 std::filesystem::path profile_path() {
     return std::filesystem::path(vfs::data_dir())/"steam-offline.txt";
 }
+int rename_profile(const std::filesystem::path& from,const std::filesystem::path& to) {
+#if defined(WRC4_TEST_STEAM_RENAME)
+    // Model HOS fsFsRenameFile without changing production rename semantics.
+    if(std::filesystem::exists(to)){errno=EEXIST;return -1;}
+    int* failures=from.extension()==".tmp"?&shim::steam_test::commit_failures:
+        from.extension()==".wrc4-backup"?&shim::steam_test::rollback_failures:
+        to.extension()==".wrc4-backup"?&shim::steam_test::preserve_failures:nullptr;
+    if(failures&&*failures){--*failures;errno=EIO;return -1;}
+#endif
+    return std::rename(from.c_str(),to.c_str());
+}
+bool profile_file(const std::filesystem::path& path,bool& exists) {
+    if(!vfs::writable_host_path(path.string()))return false;
+    std::error_code ec;const auto state=std::filesystem::symlink_status(path,ec);
+    exists=state.type()!=std::filesystem::file_type::not_found;
+    if(ec==std::errc::no_such_file_or_directory){exists=false;return true;}
+    if(ec)return false;
+    if(!exists)return true;
+    if(state.type()!=std::filesystem::file_type::regular)return false;
+    const auto size=std::filesystem::file_size(path,ec);
+    return !ec&&size<=kMaxProfileBytes;
+}
+bool profile_paths() {
+    bool exists=false;
+    for(const auto& path:{g_profile,std::filesystem::path(g_profile.string()+".tmp"),std::filesystem::path(g_profile.string()+".wrc4-backup")})
+        if(!profile_file(path,exists)){rt::log("offline Steam: profile path is not writable private regular data: %s",path.c_str());return false;}
+    return true;
+}
+bool recover_profile() {
+    if(!profile_paths())return false;
+    const auto backup=std::filesystem::path(g_profile.string()+".wrc4-backup");bool saved=false,current=false;
+    if(!profile_file(backup,saved)||!profile_file(g_profile,current))return false;
+    if(!saved)return true;
+    if(current){rt::log("offline Steam: interrupted save has both profile and backup; preserving both");return false;}
+    if(rename_profile(backup,g_profile)!=0){rt::log("offline Steam: cannot restore retained profile: %s",std::strerror(errno));return false;}
+    vfs::invalidate(g_profile.parent_path().string());return true;
+}
 void load_profile() {
     g_values.clear();g_rates.clear();g_achievements.clear();g_pending_achievements.clear();
+    g_profile_valid=false;
+    if(!recover_profile())return;
+    bool exists=false;if(!profile_file(g_profile,exists))return;
+    if(!exists){g_profile_valid=true;return;}
     std::ifstream in(g_profile);std::string header;
     if(!std::getline(in,header)||header!="WRC4_LOCAL_STATS_V1")return;
-    char kind;std::string name;
-    for(unsigned records=0;records<100000 && in>>kind>>std::quoted(name);records++){
-        if(name.empty()||name.size()>255)break;
-        if(kind=='I'||kind=='F'){uint32_t value;if(!(in>>value))break;g_values[name]={kind=='F',value};}
-        else if(kind=='A'){uint32_t time;if(!(in>>time))break;g_achievements[name]=time;}
-        else if(kind=='R'){Rate r;if(!(in>>r.count>>r.seconds))break;if(std::isfinite(r.count)&&std::isfinite(r.seconds)&&r.seconds>0)g_rates[name]=r;}
-        else break;
+    std::map<std::string,Stat> values;std::map<std::string,Rate> rates;std::map<std::string,uint32_t> achievements;
+    char kind;std::string name;size_t records=0;
+    for(;;){
+        in>>std::ws;if(in.bad())return;
+        if(in.eof()){g_values.swap(values);g_rates.swap(rates);g_achievements.swap(achievements);g_profile_valid=true;return;}
+        if(records++>=kMaxProfileRecords||!(in>>kind>>std::quoted(name))||name.empty()||name.size()>255||
+           std::any_of(name.begin(),name.end(),[](unsigned char ch){return ch<32;}))return;
+        if(kind=='I'||kind=='F'){uint32_t value;if(!(in>>value))return;values[name]={kind=='F',value};}
+        else if(kind=='A'){uint32_t time;if(!(in>>time))return;achievements[name]=time;}
+        else if(kind=='R'){Rate r;if(!(in>>r.count>>r.seconds)||!std::isfinite(r.count)||!std::isfinite(r.seconds)||r.seconds<=0)return;rates[name]=r;}
+        else return;
     }
 }
 bool save_profile() {
-    auto temp=g_profile;temp+=".tmp";
-    if(!vfs::writable_host_path(g_profile.string()) || !vfs::writable_host_path(temp.string())) {
-        rt::log("offline Steam: profile destination is not writable private data");return false;
+    if(!g_profile_valid){rt::log("offline Steam: refusing to overwrite an unreadable or interrupted profile; reload after recovery");return false;}
+    const auto temp=std::filesystem::path(g_profile.string()+".tmp"),backup=std::filesystem::path(g_profile.string()+".wrc4-backup");
+    if(!recover_profile())return false;
+    if(g_values.size()>kMaxProfileRecords||g_achievements.size()>kMaxProfileRecords-g_values.size()||
+       g_rates.size()>kMaxProfileRecords-g_values.size()-g_achievements.size()){
+        rt::log("offline Steam: profile exceeds 100000 records");return false;
     }
     std::error_code ec;std::filesystem::create_directories(g_profile.parent_path(),ec);
     if(ec){rt::log("offline Steam: cannot create profile directory: %s",ec.message().c_str());return false;}
-    if(!vfs::writable_host_path(g_profile.string()) || !vfs::writable_host_path(temp.string()))return false;
-    {std::ofstream out(temp,std::ios::trunc);if(!out)return false;out<<"WRC4_LOCAL_STATS_V1\n";
+    if(!profile_paths())return false;
+    std::ostringstream out;out<<"WRC4_LOCAL_STATS_V1\n";
         for(const auto& [name,s]:g_values)out<<(s.floating?'F':'I')<<' '<<std::quoted(name)<<' '<<s.bits<<'\n';
         for(const auto& [name,time]:g_achievements)out<<"A "<<std::quoted(name)<<' '<<time<<'\n';
         out<<std::setprecision(17);for(const auto& [name,r]:g_rates)out<<"R "<<std::quoted(name)<<' '<<r.count<<' '<<r.seconds<<'\n';
-        out.close();if(!out)return false;}
-    if(!vfs::writable_host_path(g_profile.string()) || !vfs::writable_host_path(temp.string()))return false;
-    std::filesystem::rename(temp,g_profile,ec);
-    if(ec){rt::log("offline Steam: cannot save profile: %s",ec.message().c_str());return false;}return true;
+    const auto bytes=out.str();if(!out||bytes.size()>kMaxProfileBytes){rt::log("offline Steam: serialized profile exceeds 16 MiB");return false;}
+    // A leftover uncommitted temporary is disposable, after the same alias
+    // checks used for the destination. Exclusive creation never follows a link.
+    bool exists=false;if(!profile_file(temp,exists))return false;
+    if(exists&&std::remove(temp.c_str())!=0)return false;
+    const int fd=::open(temp.c_str(),O_WRONLY|O_CREAT|O_EXCL,0600);if(fd<0)return false;
+    struct Cleanup {std::filesystem::path path;~Cleanup(){bool exists=false;if(!path.empty()&&profile_file(path,exists)&&exists)std::remove(path.c_str());}} cleanup{temp};
+    size_t offset=0;bool complete=true;
+    while(offset<bytes.size()){
+        const auto count=::write(fd,bytes.data()+offset,bytes.size()-offset);
+        if(count<0&&errno==EINTR)continue;
+        if(count<=0){complete=false;break;}offset+=size_t(count);
+    }
+    if(::close(fd)!=0)complete=false;if(!complete||!profile_paths())return false;
+    if(rename_profile(temp,g_profile)!=0){
+        const int failure=errno;
+        if(failure!=EEXIST&&failure!=ENOTEMPTY){rt::log("offline Steam: cannot save profile: %s",std::strerror(failure));return false;}
+        bool current=false,saved=false;
+        if(!profile_paths()||!profile_file(g_profile,current)||!current||!profile_file(backup,saved)||saved)return false;
+        if(rename_profile(g_profile,backup)!=0){rt::log("offline Steam: cannot preserve previous profile: %s",std::strerror(errno));return false;}
+        if(!profile_paths()||rename_profile(temp,g_profile)!=0){
+            const int commit_error=errno;
+            if(!profile_paths()||!profile_file(g_profile,current)||current||rename_profile(backup,g_profile)!=0)
+                rt::log("offline Steam: commit and rollback failed; retained backup: %s",backup.c_str());
+            else rt::log("offline Steam: save failed; previous profile restored: %s",std::strerror(commit_error));
+            return false;
+        }
+        cleanup.path.clear();
+        if(!profile_paths()||std::remove(backup.c_str())!=0){rt::log("offline Steam: profile saved but backup cleanup failed");return false;}
+    }
+    cleanup.path.clear();vfs::invalidate(g_profile.parent_path().string());return true;
 }
 
 // thiscall excludes ECX=this from the stack argument count. A 64-bit scalar

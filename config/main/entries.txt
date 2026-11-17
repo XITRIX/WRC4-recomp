@@ -669,3 +669,8 @@
 # caller 0054DB6C dispatches one pointer argument, returning to 0054DB6E.
 # Normal prologue 00B69700, RET4 at 00B69736; direct callee 00B69670 is cached.
 00B69700
+
+# Car selector observed this registered Resources3dModule action callback.
+# Original registrations 0052F388..0052F4C8; dispatcher 0050112D returns 0050112F.
+# Entry 005187E0, RET at 00518887; direct callee 00517FE0 already registered.
+005187E0

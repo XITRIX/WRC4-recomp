@@ -8,11 +8,15 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
 #include "../../shims/shim.h"
 #include "../../shims/vfs.h"
+#if defined(WRC4_TEST_STEAM_RENAME)
+namespace shim::steam_test {extern int commit_failures,rollback_failures,preserve_failures;}
+#endif
 
 uint8_t* recomp_mem;
 namespace {
@@ -64,6 +68,8 @@ void callback_run(X86* c){
 }
 uint32_t new_callback(uint32_t id){uint32_t table=rt::heap_alloc(12,true),object=rt::heap_alloc(12,true);wr32(table,rt::alloc_thunk(callback_call_result));wr32(table+4,rt::alloc_thunk(callback_run));wr32(table+8,rt::alloc_thunk(callback_size));wr32(object,table);wr32(object+8,id);return object;}
 void pump(){ccall("SteamAPI_RunCallbacks",{});}
+std::string contents(const std::filesystem::path& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
+void put(const std::filesystem::path& path,const std::string& value){std::ofstream out(path,std::ios::binary);out<<value;out.close();assert(out);}
 }
 int main(int argc,char**argv){assert(argc==2);setenv("WRC4_DATA_DIR",argv[1],1);std::vector<uint8_t> memory(1<<20);recomp_mem=memory.data();
     vfs::set_data_dir(argv[1]);original_game=(std::filesystem::path(argv[1]).parent_path()/"original-game").string();std::filesystem::create_directories(original_game);
@@ -96,5 +102,56 @@ int main(int argc,char**argv){assert(argc==2);setenv("WRC4_DATA_DIR",argv[1],1);
     std::filesystem::remove(profile);std::filesystem::create_symlink(asset,profile.string()+".tmp");assert(!method(stats,10,{}));
     std::filesystem::remove(profile.string()+".tmp");{std::ifstream file(asset);std::string text;std::getline(file,text);assert(text=="original fixture");}
     assert(method(stats,10,{}));ccall("SteamAPI_Shutdown",{});
-    std::puts("Offline Steam passed: cdecl/thiscall ABI, deferred/reentrant callbacks, unregister, local stats/achievement persistence, honest offline/overlay/DLC state");
+    const auto backup=std::filesystem::path(profile.string()+".wrc4-backup"),temporary=std::filesystem::path(profile.string()+".tmp");
+    auto start=[&]{assert(ccall("SteamAPI_Init",{}));stats=ccall("SteamUserStats",{});assert(method(stats,0,{}));};
+    auto value=[&](uint32_t expected){assert(method(stats,1,{intname,out})&&rd32(out)==expected);};
+    start();assert(method(stats,3,{intname,51}));assert(method(stats,10,{}));
+    assert(method(stats,3,{intname,52}));assert(method(stats,10,{}));
+    ccall("SteamAPI_Shutdown",{});start();value(52);
+    // Guards apply to the retained backup and legacy temporary as well as the
+    // primary, before any rename/remove/open touches their contents.
+    const auto saved=contents(profile);
+    for(const auto& path:{backup,temporary}){
+        std::filesystem::create_hard_link(asset,path);assert(!method(stats,10,{}));assert(contents(profile)==saved&&contents(asset)=="original fixture");std::filesystem::remove(path);
+        std::filesystem::create_symlink(asset,path);assert(!method(stats,10,{}));assert(contents(profile)==saved&&contents(asset)=="original fixture");std::filesystem::remove(path);
+        std::filesystem::create_directory(path);assert(!method(stats,10,{}));assert(std::filesystem::is_directory(path)&&contents(profile)==saved);std::filesystem::remove(path);
+    }
+    // A prior temporary was never committed; a new complete save replaces it.
+    put(temporary,"incomplete temporary");assert(method(stats,10,{}));assert(!std::filesystem::exists(temporary)&&!std::filesystem::exists(backup));
+#if defined(WRC4_TEST_STEAM_RENAME)
+    using namespace shim::steam_test;
+    // HOS replacement must succeed even though direct rename returns EEXIST.
+    assert(method(stats,3,{intname,53}));assert(method(stats,10,{}));const auto previous=contents(profile);
+    ccall("SteamAPI_RegisterCallback",{callbacks[1],1102});
+    pump();const auto callbacks_before=deliveries.size();
+    assert(method(stats,3,{intname,54}));commit_failures=1;
+    assert(!method(stats,10,{}));pump();assert(deliveries.size()==callbacks_before);
+    assert(contents(profile)==previous&&!std::filesystem::exists(backup)&&!std::filesystem::exists(temporary));
+    preserve_failures=1;assert(!method(stats,10,{}));assert(contents(profile)==previous&&!std::filesystem::exists(backup));
+    // Failed rollback retains the old complete bytes for the next load, never
+    // publishing current in-memory stats as a successful StoreStats callback.
+    commit_failures=1;rollback_failures=1;assert(!method(stats,10,{}));
+    assert(!std::filesystem::exists(profile)&&contents(backup)==previous&&!std::filesystem::exists(temporary));
+    rollback_failures=1;ccall("SteamAPI_Shutdown",{});assert(contents(backup)==previous);
+    start();value(53);assert(contents(profile)==previous&&!std::filesystem::exists(backup));
+    assert(method(stats,3,{intname,55}));assert(method(stats,10,{}));
+#endif
+    ccall("SteamAPI_Shutdown",{});const auto committed=contents(profile);
+    std::filesystem::rename(profile,backup);put(temporary,"interrupted new data");
+    start();assert(contents(profile)==committed&&!std::filesystem::exists(backup));assert(method(stats,10,{}));assert(!std::filesystem::exists(temporary));
+    // Both complete files after interruption are ambiguous. Preserve both and
+    // refuse writes until the user resolves/reloads instead of losing stats.
+    put(backup,committed);const auto ambiguous=contents(profile);assert(!method(stats,10,{}));ccall("SteamAPI_Shutdown",{});
+    start();assert(!method(stats,10,{}));assert(contents(profile)==ambiguous&&contents(backup)==committed);ccall("SteamAPI_Shutdown",{});std::filesystem::remove(backup);
+    // An oversized or malformed input must not be truncated to default stats
+    // on shutdown, and a partial record load must never overwrite the file.
+    const std::vector<std::string> malformed={"WRC4_LOCAL_STATS_V1\nI \"races\" 7\nI \"broken\"", "WRONG_HEADER\n"};
+    for(const auto& bytes:malformed){put(profile,bytes);start();assert(!method(stats,10,{}));ccall("SteamAPI_Shutdown",{});assert(contents(profile)==bytes);}
+    {std::ofstream huge(profile,std::ios::binary);huge.seekp(16u<<20);huge.put('x');}
+    start();assert(!method(stats,10,{}));ccall("SteamAPI_Shutdown",{});assert(std::filesystem::file_size(profile)==(16u<<20)+1);
+    std::string records="WRC4_LOCAL_STATS_V1\n";for(unsigned i=0;i<=100000;i++)records+="I \"races\" 1\n";
+    put(profile,records);start();assert(!method(stats,10,{}));ccall("SteamAPI_Shutdown",{});assert(contents(profile)==records);
+    put(profile,committed);start();assert(method(stats,10,{}));ccall("SteamAPI_Shutdown",{});
+    assert(!std::filesystem::exists(backup)&&!std::filesystem::exists(temporary)&&contents(asset)=="original fixture");
+    std::puts("Offline Steam passed: guest ABI/callbacks, offline state, guarded bounded persistence, no-overwrite replacement, rollback and interrupted-save recovery");
 }
