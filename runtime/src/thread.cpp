@@ -22,6 +22,10 @@
 #include "recomp/thread_scheduling.h"
 #include "recomp/thread_priority.h"
 
+#if defined(__SWITCH__)
+namespace platform {[[noreturn]] void exit_process(uint32_t code);}
+#endif
+
 namespace rt {
 
 struct Thread {
@@ -439,7 +443,11 @@ void exit_current_thread(uint32_t code) {
     if (t && t->foreign) fatal("ExitThread from a native callback is unsupported (code %u)", code);
     if (!t || !t->entry) {
         log("ExitThread on main thread: exiting process with %u", code);
+#if defined(__SWITCH__)
+        platform::exit_process(code);
+#else
         std::exit(int(code));
+#endif
     }
     t->exit_code = code;
     longjmp(t->exit_jmp, 1);

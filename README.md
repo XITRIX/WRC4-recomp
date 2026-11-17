@@ -9,8 +9,9 @@ Metal-backed D3D9 renderer. The excessive race-audio gain was traced to
 missing cue routing and corrected; the user confirms the restored volume is good.
 Conservative asynchronous pipeline compilation removes the reported long freezes
 in the tested cold Sweden race. Shorter frame-time tails remain under investigation.
-Pause camera settings and Gamma Correction also open. Switch 2 opens its native
-graphics screen, passes the logos and reaches profile setup; gameplay validation is pending.
+Pause camera settings and Gamma Correction also open. The user completed a
+Finland stage on Switch 2 at 720p, but reports sub-60 FPS performance and lag;
+in-game Quit still crashes. Its native graphics screen and profile setup open.
 iOS and Switch 1 hardware remain unvalidated. See [status](docs/STATUS.md) for evidence and current blockers.
 
 The local game stays in `WRC 4/` and is ignored in full. All lifted code,
@@ -118,8 +119,8 @@ libounce/OunceVK SDK at `DEVKITPRO` and uses `tools/scripts/build_switch2.sh` /
 `switch2` preset. Copy user-owned game files separately to
 `sdmc:/switch/wrc4/WRC 4`. Switch builds include a Borealis graphics screen with
 resolution, VSync, anti-aliasing, Don't show on launch and Start. Holding Minus
-while opening the NRO shows it again. Switch 2 passes its logo screens and reaches
-profile setup; gameplay validation is still pending.
+while opening the NRO shows it again. The user has completed a Finland stage on
+Switch 2 at 720p; stable racing performance and clean in-game exit remain unresolved.
 
 ## Verification
 

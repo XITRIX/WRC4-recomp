@@ -75,6 +75,30 @@ PcResult sample_pc() {
 ::Thread profiler;
 alignas(0x1000) unsigned char stack[0x10000];
 u32 tick_info() { return hosversionAtLeast(13, 0, 0) ? InfoType_ThreadTickCount : InfoType_ThreadTickCountDeprecated; }
+void log_hardware_clocks() {
+#if defined(__SWITCH2__)
+    // Read-only diagnostics, at the existing 10-second reporting boundary.
+    // Startup's requested CPU rate does not prove the rate during a stage.
+    const Result init = clkrstInitialize();
+    if (R_FAILED(init)) {
+        log("prof-clocks: clock service unavailable: %08X", unsigned(init));
+        return;
+    }
+    struct Rate { PcvModuleId id; u32 hz = 0; Result result = 0; };
+    std::array<Rate, 3> rates{{{PcvModuleId_CpuBus}, {PcvModuleId_GPU}, {PcvModuleId_EMC}}};
+    for (auto& rate : rates) {
+        ClkrstSession session{};
+        rate.result = clkrstOpenSession(&session, rate.id, 3);
+        if (R_FAILED(rate.result)) continue;
+        rate.result = clkrstGetClockRate(&session, &rate.hz);
+        clkrstCloseSession(&session);
+    }
+    clkrstExit();
+    log("prof-clocks: cpu_hz=%u rc=%08X gpu_hz=%u rc=%08X memory_hz=%u rc=%08X (read-only)",
+        rates[0].hz, unsigned(rates[0].result), rates[1].hz, unsigned(rates[1].result),
+        rates[2].hz, unsigned(rates[2].result));
+#endif
+}
 void run(void*) {
     u64 last = armGetSystemTick();
     const bool indirect = profile_indirect_enabled.load();
@@ -145,6 +169,7 @@ void run(void*) {
             }
         }
         log("prof-switch: guest CPU window %.1f ms, %zu threads (native driver/audio/compiler excluded)", wall_ms, count);
+        log_hardware_clocks();
         for (size_t i = 0; i < count; ++i) {
             const auto& t = samples[i];
             const double cpu_ms = double(t.ticks) * 1000.0 / double(armGetSystemTickFreq());

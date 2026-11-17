@@ -87,7 +87,9 @@ preserving guest register/flag semantics. Current metadata records the
 with 400 main-module bodies replaced across 125 copied chunks and 104 D3DX9
 bodies across five copied chunks. Function-table counts are discovery metadata,
 not executed coverage. Ancillary replay controls, engine-sound authenticity, sustained stable
-frame pacing and Apple mobile/Switch gameplay remain unvalidated.
+frame pacing and Apple mobile/Switch 1 gameplay remain unvalidated. The user
+completed Finland at 720p on Switch 2 but reports sub-60 FPS and lag; in-game Quit
+still crashes. Retrieve that run's logs before attributing either failure.
 
 Verify named and ordinal API signatures against the actual guest ABI. In
 particular, xinput1_3 ordinal 5 is one-argument XInputEnable; ordinal 6 is the

@@ -1,5 +1,27 @@
 # WRC4 port status
 
+Latest Switch 2 gameplay feedback: the user completed a Finland stage at 720p,
+but reports performance definitely below 60 FPS and a laggy feel. Choosing Quit
+still crashes. No numeric gameplay frame-rate claim is established by this
+report; retrieving the new logs and any existing timing data is pending FTP
+reopening. The optional Switch profiler now reads CPU/GPU/memory clock rates at
+its existing ten-second report boundary, with explicit per-query errors and no
+clock writes. The actual SDK compile passes. This will distinguish the startup
+CPU boost from the clocks actually in use during the next measured stage.
+An independent source/installed-binary audit finds that main-thread ExitThread
+still called native `exit`, bypassing the Switch process-exit handler used by
+ExitProcess, TerminateProcess and a returned game entry point. That one Switch
+branch now uses the existing handler; other guest threads and non-Switch behavior
+are retained. This repairs a demonstrated lifecycle inconsistency, but the user's
+Quit crash is not yet attributed to it. The new quit log is still required.
+The full SDK build and application-only 32-file package pass. ARM64 disassembly
+confirms the main ExitThread branch now calls `platform::exit_process` rather
+than native `exit`. Candidate NRO is 368,310,220 bytes, SHA-256
+`9a0c5bd71fa10700937318d381802d788d672c5b380f904649d67037a005f7ea`.
+It has not been installed or tested on the console; the last installed build is
+still `9712bff6`. Evidence remains under
+`build/evidence/switch2-startup-crash/quit-finland-20261117T200549Z/`.
+
 Latest Switch 2 feedback: opening car selection and choosing Quit inside the
 game both crash. The user identifies the retained latest run as car
 selection. It stops at missing original resource callback `005187E0`, called

@@ -46,6 +46,19 @@ All runtime data, generated game code, images, logs, shader caches, binaries and
 game media remain ignored. Synthetic source tests may be committed; game-derived
 captures and reports must remain local.
 
+For a Switch 2 diagnostic stage, preserve the existing private `env.txt` first,
+then enable `WRC4_FRAME_TIMES=1`, `WRC4_PROFILE=1` and
+`WRC4_DEKO_LOG_PERF=1`. The profiler reports guest CPU usage/affinity and read-only
+CPU, GPU and memory clock queries every ten seconds. These counters exclude
+native driver/audio/compiler workers, and Present timing is not GPU execution
+timing. Keep screenshot/input-request polling, audio captures and PC/stack/indirect
+sampling disabled for the baseline. Preserve resolution/AA/VSync and caches for
+comparisons, and identify the actual driving window before computing FPS.
+Do not enable `WRC4_COUNT_CALLS` on Horizon: its diagnostic detached-thread path
+has not been made compatible with the platform. Collect `wrc4.log`,
+`frame-times.csv`, private graphics settings and relevant environment overrides
+before another launch replaces them. A finished stage does not establish 60 FPS.
+
 Experimental application-side pacing comparison (not yet the default): set
 `WRC4_FRAME_RATE=60 DXVK_CONFIG="d3d9.maxFrameRate = 0"` for a fresh process.
 This spaces native device Present submissions and reanchors after missed
