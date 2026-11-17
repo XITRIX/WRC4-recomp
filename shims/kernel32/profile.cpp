@@ -1,6 +1,7 @@
 // Win32 INI profiles. Writes use an app-data shadow, never the game install.
 #include "../shim.h"
 #include "../vfs.h"
+#include "../vfs_host_path.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -23,8 +24,12 @@ Paths paths(const std::string& filename){
  namespace fs=std::filesystem;
  const fs::path original=vfs::host_path(filename.empty()?"C:\\Windows\\win.ini":filename);
  Paths result{original,original};
- std::error_code error;const auto game=fs::weakly_canonical(rt::game_dir(),error);
- if(!error){const auto absolute=fs::weakly_canonical(original,error);if(!error){auto relative=absolute.lexically_relative(game);if(!relative.empty()&&!relative.is_absolute()&&*relative.begin()!=".."){result.write=fs::path(vfs::data_dir())/"ini"/relative;if(fs::exists(result.write))result.read=result.write;}}}
+ const auto game=vfs::canonical_host_path(rt::game_dir());
+ const auto absolute=vfs::canonical_host_path(original.string());
+ if(vfs::host_path_inside(absolute,game)){
+  auto relative=fs::path(absolute).lexically_relative(fs::path(game));
+  if(!relative.empty()&&!relative.is_absolute()&&*relative.begin()!=".."){result.write=fs::path(vfs::data_dir())/"ini"/relative;if(fs::exists(result.write))result.read=result.write;}
+ }
  return result;
 }
 Document read(const std::filesystem::path& path){

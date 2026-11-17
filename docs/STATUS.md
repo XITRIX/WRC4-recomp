@@ -1,5 +1,27 @@
 # WRC4 port status
 
+Switch 2 hardware checkpoint, November 17: the complete O2 build and the
+user-owned game installation were copied separately and verified by full remote
+SHA-256 readback. The first title-takeover launch initializes all four original
+modules, enters the EXE and detects the console GPU, then fails to create its
+private settings directory. It has not reached the menu on hardware. Device
+logs are under `build/evidence/switch2-startup-crash/20261117T154924Z/`.
+A legitimate return-only cleanup callback exposed by that failure is now lifted
+through supplemental configuration; all 527 protected base files and the 560
+existing supplemental bodies remain unchanged. The mounted-SD path fix passes
+3/3 production-source VFS tests, including private profile writes and installation
+exclusion, and builds with the actual console SDK. POSIX canonical/link guards
+are unchanged. The incremental build preserves all 523 existing base generated
+chunk/table objects; it compiles only the module registry, supplemental units and
+changed host sources. The replacement NRO is 366,541,624 bytes, SHA-256
+`5410f63c7422a9eb03017298200dbccf6eece3d0dec5c914eb97f1a1d9474b6f`.
+Its embedded project-authored JPEG matches the source asset byte for byte.
+Hardware startup with this replacement is still pending.
+
+The original PC graphics/resolution options belong to its separate launcher.
+The port currently writes its private resolution settings without a visible
+launcher UI; native graphics controls remain outstanding. See `docs/DISPLAY.md`.
+
 Active settings/race checkpoint, November 17: the optimized native macOS build
 renders an actual **1920×1080** backbuffer. Game Options, Control Options, HUD
 Options and Audio Options open through normal input, accept representative
@@ -161,7 +183,8 @@ advanced to completed stages and settings checks. Sustained frame pacing across
 more tracks, engine-sound authenticity, ancillary replay controls, full profile/save
 round trips and iOS/Switch hardware remain unvalidated.
 
-The supplied Steam files are read locally and never tracked or uploaded.
+The supplied Steam files remain untracked and excluded from source packages.
+At the user's request, their installation was copied separately to their Switch 2.
 
 ## Architecture implemented
 
@@ -220,8 +243,8 @@ The supplied Steam files are read locally and never tracked or uploaded.
 ## Current default lift
 
 The cached base lift below contains 151,774 functions and 7,028,118 instructions.
-The current generated registry adds 560 supplemental functions (3,792 instructions),
-giving 152,334 combined function-table entries and 7,031,910 instructions in the
+The current generated registry adds 561 supplemental functions (3,793 instructions),
+giving 152,335 combined function-table entries and 7,031,911 instructions in the
 module metadata. Selective relifting replaces 396 main-module function bodies
 across 124 copied chunks, plus 104 D3DX9 bodies across five copied chunks. Replacement instructions are recorded separately and
 are not added again to the base/supplement discovery totals. Generated entries

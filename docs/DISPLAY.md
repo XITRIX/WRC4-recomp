@@ -1,3 +1,9 @@
+The original PC game exposes resolution and graphics options in its separate
+launcher, rather than the in-game Options menu. The port currently seeds the
+launcher settings directly; it does not yet provide a visible graphics settings
+screen. In-game Game, Control, HUD, Audio, Camera and Gamma pages are separate.
+Resolution changes currently require restarting the game.
+
 The first run creates the original launcher's private `Config.ini` with a
 1920×1080 render size and a 60 Hz preference. The original game reads these
 settings before creating its Direct3D device; this changes its actual backbuffer.
@@ -22,3 +28,18 @@ API as the original launcher; original game files are unchanged.
 
 The refresh preference does not by itself guarantee a frame rate. Windowed
 presentation follows the renderer and display's synchronization behavior.
+
+The pinned original launcher's settings writer also persists `DeviceID`,
+`Windowed`, `VSync`, `WideScreen`, `TripleMonitor` and `MultisampleQuality` in
+that same section. Its anti-aliasing menu uses 0 (Off), 2 (2×) and 4 (4×).
+These values are confirmed from the original UI/write path, not just key strings.
+The inspected read/write paths did not establish separate texture, shadow,
+anisotropic-filtering or post-processing quality controls. Adapter and
+triple-monitor choices depend on available hardware.
+
+Evidence: launcher runtime getters `2000DAE0..2000DD74`, UI loader `2001AB80`,
+writer `20017DD0`, and AA choice construction `20017D12..20017D5C`. The original
+EXE reads video settings at `004014FA..00401522` before creating the engine at
+`0040165C`; no live-apply path is established by these settings writes. The
+original modal UI and export getters have different absent-key defaults, so
+neither should replace existing valid user choices indiscriminately.

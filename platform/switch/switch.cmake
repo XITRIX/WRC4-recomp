@@ -40,6 +40,9 @@ else()
   set(_nro_name "WRC 4 DX9 fallback")
 endif()
 nx_generate_nacp(wrc4.nacp NAME "${_nro_name}" AUTHOR "WRC4Recomp" VERSION "${WRC4_VERSION}")
-# Use the SDK's licensed default icon. Original installation icons must never
-# become embedded data in the source-only executable package.
-nx_create_nro(wrc4 NACP wrc4.nacp)
+# Project-authored branding; never extract an icon from the installation.
+set(_nro_icon "${CMAKE_SOURCE_DIR}/assets/icons/wrc4-launcher.jpg")
+if(NOT EXISTS "${_nro_icon}")
+  message(FATAL_ERROR "Missing project-authored NRO launcher icon: ${_nro_icon}")
+endif()
+nx_create_nro(wrc4 NACP wrc4.nacp ICON "${_nro_icon}")

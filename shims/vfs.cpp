@@ -1,4 +1,12 @@
 #include "vfs.h"
+#include "vfs_host_path.h"
+#include "vfs_device_path.h"
+#if defined(__SWITCH__)
+#include <switch.h>
+#include <sys/iosupport.h>
+#include <reent.h>
+#endif
+#include <atomic>
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -97,21 +105,68 @@ std::string save_dir() {
     return g_data + kSaveRelative;
 }
 
-namespace {
 namespace fs = std::filesystem;
-std::string canonical(const std::string& value) {
+#if defined(WRC4_TEST_DEVOPTAB)
+extern bool test_sdmc_link_free();
+#endif
+std::string canonical_host_path(const std::string& value) {
     if(value.empty())return {};
+#if defined(__SWITCH__) || defined(WRC4_TEST_DEVOPTAB)
+    const auto normalized=device_path::canonical_sdmc(value);
+    if(normalized.empty()){errno=EINVAL;return {};}
+#if defined(WRC4_TEST_DEVOPTAB)
+    if(!test_sdmc_link_free()){errno=ENOTSUP;return {};}
+#else
+    // SDK fs_dev.o: lstat aliases stat; symlink/readlink are absent; link is an
+    // ENOSYS stub. Verify those capabilities on the actual mounted device too.
+    const auto* ops=GetDeviceOpTab("sdmc:/");
+    auto* filesystem=fsdevGetDeviceFileSystem("sdmc");
+    if(!ops||!filesystem||!ops->stat_r||ops->lstat_r!=ops->stat_r||ops->symlink_r||ops->readlink_r){errno=ENOTSUP;return {};}
+    if(ops->link_r){
+        struct _reent state;_REENT_INIT_PTR(&state);
+        // Existing mount root as both operands cannot create or replace a link.
+        const int status=ops->link_r(&state,"sdmc:/","sdmc:/");
+        const int error=state._errno;_reclaim_reent(&state);
+        if(status!=-1||error!=ENOSYS){errno=ENOTSUP;return {};}
+    }
+    char translated[FS_MAX_PATH]{};FsFileSystem* actual=nullptr;
+    if(fsdevTranslatePath(normalized.c_str(),&actual,translated)!=0||actual!=filesystem)return {};
+    if(device_path::canonical_sdmc(std::string("sdmc:")+translated)!=normalized){errno=EINVAL;return {};}
+#endif
+    return normalized;
+#else
     std::error_code ec;
     const auto result=fs::weakly_canonical(fs::absolute(value,ec),ec);
     return ec?std::string():result.generic_string();
+#endif
 }
-bool inside(const std::string& path,const std::string& root) {
+bool host_path_inside(const std::string& path,const std::string& root) {
+#if defined(__SWITCH__) || defined(WRC4_TEST_DEVOPTAB)
+    return device_path::inside(path,root);
+#else
     return !root.empty()&&(path==root||(path.size()>root.size()&&path.compare(0,root.size(),root)==0&&path[root.size()]=='/'));
+#endif
+}
+namespace {
+std::string canonical(const std::string& value){return canonical_host_path(value);}
+bool inside(const std::string& path,const std::string& root){return host_path_inside(path,root);}
+void denied(const char* reason,const std::string& path) {
+#if defined(__SWITCH__) || defined(WRC4_TEST_DEVOPTAB)
+    static std::atomic<unsigned> count{0};
+    if(count.fetch_add(1)<8)rt::log("VFS: private path denied (%s): %s",reason,path.c_str());
+#else
+    (void)reason;(void)path;
+#endif
 }
 }
 bool is_data_path(const std::string& host) {
     const auto candidate=canonical(host),data=canonical(data_dir()),saves=canonical(save_dir()),game=canonical(rt::game_dir());
-    if(candidate.empty()||inside(candidate,game)||(!inside(candidate,data)&&!inside(candidate,saves)))return false;
+#if defined(__SWITCH__) || defined(WRC4_TEST_DEVOPTAB)
+    if(game.empty()){denied("installation identity unavailable",host);return false;}
+#endif
+    if(candidate.empty()||data.empty()){denied("canonical path unavailable",host);return false;}
+    if(inside(candidate,game)){denied("original installation",host);return false;}
+    if(!inside(candidate,data)&&!inside(candidate,saves)){denied("outside private roots",host);return false;}
     std::lock_guard lk(g_mu);
     for(const auto& entry:g_overrides)if(inside(candidate,canonical(entry.second)))return false;
     return true;

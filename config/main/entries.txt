@@ -14,6 +14,11 @@
 # Native normal-exit traversal: registered atexit callback, a real RET followed
 # by INT3 alignment at 0x00E20480. Seen from CRT callback caller 0x00635BE0.
 00E20480
+# Switch 2 configuration-error exit: original initializer 0x00DF0690
+# registers this callback through 0x0062DC3F; the CRT walks the decoded
+# atexit list and calls it at 0x00635BDE (return 0x00635BE0). Original
+# bytes are RET followed by fifteen INT3 alignment bytes.
+00E203D0
 # Native asset setup: CRT formatter switch table 0x0063B3BB selected by
 # the indirect jump at 0x0063A939; this shared formatting case was missing.
 0063AB43

@@ -20,3 +20,12 @@ target_compile_features(save_mapping PRIVATE cxx_std_20)
 target_compile_options(save_mapping PRIVATE -UNDEBUG)
 target_link_libraries(save_mapping PRIVATE Threads::Threads)
 add_test(NAME save_mapping COMMAND save_mapping)
+add_executable(device_paths test_device_paths.cpp ${ROOT}/shims/vfs.cpp ${ROOT}/shims/kernel32/profile.cpp
+  ${ROOT}/shims/core.cpp ${ROOT}/runtime/src/memory.cpp ${ROOT}/runtime/src/heap.cpp
+  ${ROOT}/runtime/src/dispatch.cpp ${ROOT}/runtime/src/loader.cpp)
+target_include_directories(device_paths PRIVATE ${ROOT} ${ROOT}/runtime/include)
+target_compile_definitions(device_paths PRIVATE WRC4_TEST_DEVOPTAB=1)
+target_compile_features(device_paths PRIVATE cxx_std_20)
+target_compile_options(device_paths PRIVATE -UNDEBUG)
+target_link_libraries(device_paths PRIVATE Threads::Threads)
+add_test(NAME device_mount_paths COMMAND device_paths)

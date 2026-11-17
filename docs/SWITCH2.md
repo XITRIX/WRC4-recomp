@@ -42,8 +42,8 @@ optimization level 2 with inline guest memory; the helper exports a WRC4-owned
 `build/ccache-switch2` cache unless the caller explicitly selects another cache.
 Do not set `WRC4_SWITCH_GENERATED_ARCHIVE` or `WRC4_GENERATED_ARCHIVE` to a
 neighboring game's archive. The allowlisted packager deliberately rejects those
-experimental overrides. It also uses the SDK default icon, not an original game
-asset embedded into the executable.
+experimental overrides. It embeds the project-authored launcher icon from `assets/icons`, never an
+icon extracted from the game installation.
 
 The package is `build/package/switch2/WRC4-switch2.zip`; its NRO is also written
 separately there. It contains the executable, controller database, manifest,
