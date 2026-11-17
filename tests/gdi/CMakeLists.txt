@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20)
+project(wrc4_gdi_tests LANGUAGES CXX)
+enable_testing()
+find_package(Threads REQUIRED)
+set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
+add_executable(logical_gdi test_objects.cpp ${ROOT}/shims/gdi32/objects.cpp
+  ${ROOT}/shims/core.cpp ${ROOT}/runtime/src/memory.cpp
+  ${ROOT}/runtime/src/heap.cpp ${ROOT}/runtime/src/dispatch.cpp)
+target_include_directories(logical_gdi PRIVATE ${ROOT}/runtime/include)
+target_compile_features(logical_gdi PRIVATE cxx_std_20)
+target_compile_options(logical_gdi PRIVATE -UNDEBUG)
+target_link_libraries(logical_gdi PRIVATE Threads::Threads)
+if(APPLE)
+  target_link_libraries(logical_gdi PRIVATE "-framework CoreText" "-framework CoreGraphics" "-framework CoreFoundation")
+endif()
+add_test(NAME logical_gdi_theme_objects COMMAND logical_gdi)
+set_tests_properties(logical_gdi_theme_objects PROPERTIES TIMEOUT 20)

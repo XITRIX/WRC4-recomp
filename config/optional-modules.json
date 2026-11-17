@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "modules": [
+    {
+      "module": "steam",
+      "file": "steam_api.dll",
+      "sha256": "fd16fba7a64afdcfcad2a935337432400c8c528e3f210a6672254f75d39bad7e"
+    },
+    {
+      "module": "d3dcompiler",
+      "file": "D3DCompiler_43.dll",
+      "directory": "runtime",
+      "sha256": "2f23182ec6f4889397ac4bf03d62536136c5bdba825c7d2c4ef08c827f3a8a1c",
+      "image_base": "0x31000000",
+      "gap_scan": false,
+      "reloc_entries": false
+    }
+  ]
+}

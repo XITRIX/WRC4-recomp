@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic compatibility fixture; contains no original game strings. -->
+<StarterStringTables>
+  <Language LangID="9" Lang="Synthetic English">
+    <String ID="demo_title" Value="Rally &amp; snow &quot;Ω 🐾&quot;" />
+    <String ID="demo_empty" Value="" />
+  </Language>
+  <Language LangID="12" Lang="Synthetic French">
+    <String ID="demo_title" Value="Exemple é &lt;test&gt;" />
+  </Language>
+</StarterStringTables>

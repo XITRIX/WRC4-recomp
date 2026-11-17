@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.20)
+project(wrc4_module_tests LANGUAGES CXX)
+enable_testing()
+find_package(Threads REQUIRED)
+set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
+add_executable(module_runtime test_modules.cpp
+  ${ROOT}/runtime/src/loader.cpp ${ROOT}/runtime/src/dispatch.cpp ${ROOT}/runtime/src/thread.cpp
+  ${ROOT}/runtime/src/memory.cpp ${ROOT}/runtime/src/heap.cpp)
+target_include_directories(module_runtime PRIVATE ${ROOT}/runtime/include)
+target_compile_features(module_runtime PRIVATE cxx_std_17)
+target_compile_options(module_runtime PRIVATE -UNDEBUG)
+target_link_libraries(module_runtime PRIVATE Threads::Threads)
+foreach(scenario mapping hash overlap malformed attach-failure disable-notifications foreign-thread)
+  add_test(NAME modules_${scenario} COMMAND module_runtime ${scenario})
+  set_tests_properties(modules_${scenario} PROPERTIES TIMEOUT 15)
+endforeach()

@@ -1,0 +1,37 @@
+# Proprietary installations and all locally generated game code/data.
+/WRC 4/
+/WRC4/
+/game/
+/game-files/
+/generated/
+/build/
+/out/
+*.exe
+*.dll
+*.mix
+*.MIX
+*.bik
+*.wmv
+*.xwm
+*.nfs
+*.pssg
+
+# Local configuration, platform build products, logs, caches.
+CMakeUserPresets.json
+.DS_Store
+.cache/
+__pycache__/
+*.pyc
+*.log
+*.xcodeproj/xcuserdata/
+*.ipa
+*.nro
+*.nso
+*.elf
+*.a
+*.dylib
+*.so
+*.o
+
+# Local Microsoft redistributable archives
+*.cab

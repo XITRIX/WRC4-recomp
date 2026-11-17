@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "functions": [
+    {
+      "start": "0x004036A0",
+      "end": "0x00403704",
+      "reason": "Loading worker observed missing default target 0x004036DA from the seven-entry table at 0x004036E8. The original CMP EDX,6/JA at 0x004036B9 bounds this switch; keep cases and shared return in the same native function."
+    },
+    {
+      "start": "0x008D35F0",
+      "end": "0x008D4AEC",
+      "reason": "Original inflate state machine: 29-entry table at 0x008D4A78, initial unsigned CMP EAX,28/JA and loopback CMP EAX,28/JBE. Existing gap-scanned entries split the real function into recursive fragments."
+    }
+  ]
+}

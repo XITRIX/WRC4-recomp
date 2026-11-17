@@ -1,0 +1,16 @@
+name: Source validation
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  source:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/project/audit_repo.py
+      - run: python3 -m unittest discover -s tests/project -v
+      - run: python3 tools/scripts/test_switch2_tools.py
+      - run: brew install cmake ninja
+      - run: cmake --preset host-tools && cmake --build --preset host-tools
+      - run: python3 tools/recomp/tests/module_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/xadd_smoke.py build/host-tools/tools/recomp/recomp
+      - run: python3 tools/recomp/tests/call_flags_smoke.py build/host-tools/tools/recomp/recomp
+      - run: cmake -S tests/modules -B build/module-tests -G Ninja && cmake --build build/module-tests && ctest --test-dir build/module-tests --output-on-failure

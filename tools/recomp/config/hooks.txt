@@ -1,0 +1,1 @@
+# WRC4-specific host replacement hooks. No DiRT 2 addresses are inherited.

@@ -1,0 +1,4 @@
+# LauncherDialogDLL.dll, SHA-256 45c5c932925c5192426f7cad9cc974e942af23edef59b792983ffe1223535dce.
+# Lifted at 0x20000000. Select ShowConfigurationDialog's built-in noninteractive
+# bool path while preserving original initialization/validation/settings/return.
+2000E150

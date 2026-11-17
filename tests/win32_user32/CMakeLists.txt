@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.20)
+project(wrc4_user32_tests LANGUAGES CXX)
+enable_testing()
+find_package(Threads REQUIRED)
+set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
+find_path(SDL3_INCLUDE_DIR SDL3/SDL.h HINTS "${ROOT}/build/deps/macos/include" REQUIRED)
+add_executable(user32_state test_user32.cpp
+  ${ROOT}/shims/user32/user32.cpp ${ROOT}/shims/core.cpp
+  ${ROOT}/runtime/src/memory.cpp ${ROOT}/runtime/src/heap.cpp
+  ${ROOT}/runtime/src/dispatch.cpp ${ROOT}/runtime/src/loader.cpp)
+target_include_directories(user32_state PRIVATE ${ROOT}/runtime/include ${SDL3_INCLUDE_DIR})
+target_compile_features(user32_state PRIVATE cxx_std_17)
+target_compile_options(user32_state PRIVATE -UNDEBUG)
+target_link_libraries(user32_state PRIVATE Threads::Threads)
+add_test(NAME user32_state COMMAND user32_state)
+set_tests_properties(user32_state PROPERTIES TIMEOUT 15)
+add_executable(launcher_hook test_launcher_hook.cpp ${ROOT}/shims/launcher/launcher.cpp)
+target_include_directories(launcher_hook PRIVATE ${ROOT}/runtime/include)
+target_compile_features(launcher_hook PRIVATE cxx_std_17)
+target_compile_options(launcher_hook PRIVATE -UNDEBUG)
+add_test(NAME launcher_builtin_noninteractive COMMAND launcher_hook)

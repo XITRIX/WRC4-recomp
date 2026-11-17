@@ -1,0 +1,101 @@
+# Steam WRC4.exe SHA-256: 65f33596d64e44f9bada477e0211d7ff9a71701b4cd0d990cf2723dd0712d9f5
+# Native startup: indirect call from 0x0048EAB0, caller return 0x0049EFFB.
+# The gap scan found an overlapping false entry at 0x0047E57C; the real
+# function begins at the conditional initializer's CMP instruction below.
+0047E580
+# Native startup: JMP [EAX*4+0x006C944C] at 0x006C9403 selects this
+# shared switch epilogue. The original EXE has no relocation entries to seed it.
+006C9446
+
+# EXE CRT formatter: bounded eight-way JMP table at 0x00639637,
+# selected by CMP EAX,7 / JA and JMP at 0x00638BC9. Native startup
+# observed missing case 0x00638DD1; include the other verified case targets.
+00638DD1
+# Native normal-exit traversal: registered atexit callback, a real RET followed
+# by INT3 alignment at 0x00E20480. Seen from CRT callback caller 0x00635BE0.
+00E20480
+# Native asset setup: CRT formatter switch table 0x0063B3BB selected by
+# the indirect jump at 0x0063A939; this shared formatting case was missing.
+0063AB43
+# Native MIXFILES.LST parsing: shared CRT string-scan continuation selected
+# inside f_0062E110 (not a normal call entry; preserves the existing guest stack).
+0062E277
+
+# Four-way CRT tail-copy table 0x0062E280 (EDX is masked to 0..3).
+# Native archive-list parsing observed the byte-copy case 0x0062E298.
+0062E290
+0062E298
+0062E2A4
+0062E2B8
+
+# Additional verified MSVC memmove computed-table destinations (original
+# 0x0062E110..0x0062E46F), including the native-observed 0x0062E24C.
+# Forward alignment: table 0x0062E194, indices 1..3 from TEST/AND low bits.
+# Forward DWORD tails: table 0x0062E214, indices 0..7 after CMP ECX,8/JB.
+# Backward alignment: table 0x0062E320, indices 1..3.
+# Backward unroll: table displacement 0x0062E3CC, indices -7..0 after NEG ECX.
+# Backward byte tails: table 0x0062E41C, indices 0..3 from AND EDX,3.
+0062E1A4
+0062E1D0
+0062E1F4
+0062E234
+0062E23C
+0062E244
+0062E24C
+0062E254
+0062E25C
+0062E264
+0062E330
+0062E354
+0062E37C
+0062E3D0
+0062E3D8
+0062E3E0
+0062E3E8
+0062E3F0
+0062E3F8
+0062E400
+0062E413
+0062E42C
+0062E434
+0062E444
+0062E458
+
+# Verified contiguous import-thunk block 0x006481EC..0x00648312.
+# Every six-byte FF25 instruction addresses an actual PE IAT slot. Native
+# loading-worker execution observed 0x006481F2 (Engine Accessor::Resize).
+006481EC
+006481F2
+006481F8
+006481FE
+00648204
+0064820A
+00648210
+00648216
+0064821C
+00648222
+00648228
+0064822E
+00648234
+0064823A
+00648240
+00648246
+0064824C
+00648252
+00648258
+0064825E
+00648264
+0064826A
+00648270
+00648276
+0064827C
+00648282
+00648288
+0064828E
+00648294
+0064829A
+006482A0
+006482A6
+006482AC
+006482B2
+006482B8

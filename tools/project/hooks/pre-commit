@@ -1,0 +1,5 @@
+#!/bin/sh
+# Enable with: git config core.hooksPath tools/project/hooks
+set -eu
+root=$(git rev-parse --show-toplevel)
+exec python3 "$root/tools/project/audit_repo.py" --repo "$root"

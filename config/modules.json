@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "modules": [
+    {
+      "module": "main",
+      "file": "WRC4.exe",
+      "sha256": "65f33596d64e44f9bada477e0211d7ff9a71701b4cd0d990cf2723dd0712d9f5"
+    },
+    {
+      "module": "engine",
+      "file": "Engine.dll",
+      "sha256": "cc4cfc27da2a5de3f005cdbd612b08b879a00cbc7c4a5b5d13299e61f127bf82"
+    },
+    {
+      "module": "launcher",
+      "file": "LauncherDialogDLL.dll",
+      "sha256": "45c5c932925c5192426f7cad9cc974e942af23edef59b792983ffe1223535dce",
+      "image_base": "0x20000000"
+    },
+    {
+      "module": "d3dx9",
+      "file": "d3dx9_43.dll",
+      "directory": "runtime",
+      "sha256": "0b28546be22c71834501f7d7185ede5d79742457331c7ee09efc14490dd64f5f",
+      "image_base": "0x30000000"
+    }
+  ]
+}
