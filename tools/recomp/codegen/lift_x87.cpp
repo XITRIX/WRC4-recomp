@@ -14,6 +14,35 @@ int st_index(const ZydisDecodedOperand& o) {
 
 }  // namespace
 
+bool FnLifter::lift_x87_memory_group(const Insn& load, const Insn& operation, const Insn& store) {
+    const auto qword_memory = [](const Insn& in) {
+        return in.nops() == 1 && in.op(0).type == ZYDIS_OPERAND_TYPE_MEMORY && in.op(0).size == 64;
+    };
+    if (load.mnem() != ZYDIS_MNEMONIC_FLD || store.mnem() != ZYDIS_MNEMONIC_FSTP ||
+        !qword_memory(load) || !qword_memory(operation) || !qword_memory(store)) return false;
+
+    const auto mnemonic = operation.mnem();
+    if (mnemonic != ZYDIS_MNEMONIC_FADD && mnemonic != ZYDIS_MNEMONIC_FMUL) return false;
+    const char* op = mnemonic == ZYDIS_MNEMONIC_FADD ? "+" : "*";
+    for (bool& cached : mem_cached_) cached = false;
+    line("#if !defined(RECOMP_WATCH) && !defined(RECOMP_UNFUSED_X87_MEMORY)");
+    line("{{ /* x87 memory group {:08X} to {:08X} */", load.addr, store.addr);
+    indent_ += "    ";
+    line("const double a = rdf64({});", ea(load.op(0)));
+    line("const double b = rdf64({});", ea(operation.op(0)));
+    line("const double v = a {} b;", op);
+    // The push, arithmetic and pop overwrite one physical slot and leave it
+    // empty. Its backing double and raw-mask bit can still be observed.
+    line("const unsigned slot = (c->ftop - 1u) & 7u;");
+    line("c->st[slot] = v;");
+    line("c->fp_raw_mask &= (uint8_t)~(1u << slot);");
+    line("c->ftag |= (uint16_t)(3u << (2u * slot));");
+    line("wrf64({}, v);", ea(store.op(0)));
+    indent_.resize(indent_.size() - 4);
+    line("}}");
+    return true;
+}
+
 bool FnLifter::lift_x87(LInsn& li) {
     const Insn& in = li.in;
     if (in.ins.meta.isa_ext != ZYDIS_ISA_EXT_X87) return false;

@@ -9,7 +9,7 @@ struct Operations {
     switch_platform::ApplicationExitRequest request;
     std::string sequence;
     uint32_t code = 0;
-    void restore_cpu_clock() { sequence += "restore;"; }
+    void restore_clocks() { sequence += "restore;"; }
     switch_platform::ApplicationExitRequest request_exit() {
         sequence += "request;";
         return request;

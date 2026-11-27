@@ -59,6 +59,12 @@ user's DirectX CABs; never include it in the executable ZIP or repository.
 Launch through title takeover. Logs/private settings use `sdmc:/switch/wrc4`.
 A successful build or transfer is not proof of device startup/rendering/gameplay.
 
+At startup, the game requests 1.7 GHz for the CPU through libounce's `clkrst`
+service. GPU boost defaults to off. Set `WRC4_GPU_BOOST=1` in `env.txt` to
+request the nominal 1,007 MHz docked GPU rate for a comparison. `wrc4.log`
+records the previous and reported rates or service errors. The game continues
+if a request fails and attempts to restore changed clocks on normal exit.
+
 The native Borealis graphics screen appears before guest initialization. Choose
 resolution, VSync and anti-aliasing, then **Start**. **Don't show on launch** skips
 it on later runs; holding **−** while opening WRC4 always shows it again. Settings
@@ -96,7 +102,7 @@ console save/reload and clean in-game Quit still require hardware validation.
 
 In-game termination requests ISelfController Exit on the SDL thread, through the
 public SDK service getter and the same no-input command used by the SDK itself.
-After restoring the CPU clock, a successful request waits for Horizon to close
+After restoring the clocks, a successful exit request waits for Horizon to close
 the process. It does not rely on applet service reference counts reaching zero
 while GPU services remain active. Failed/unavailable requests are logged and
 fall back to kernel termination. The sequencing is host-tested; clean Quit still

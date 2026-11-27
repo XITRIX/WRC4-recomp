@@ -12,6 +12,7 @@
 #include <iterator>
 #include "../../shims/vfs.h"
 #include <string>
+#include <string_view>
 
 #include "../platform.h"
 #include "text_prompt.h"
@@ -105,54 +106,87 @@ namespace switch_platform {
 
 #if defined(__SWITCH2__)
 namespace {
-ClkrstSession g_cpu_clock_session{};
-u32 g_original_cpu_clock_hz = 0;
-}  // namespace
+struct ClockBoost {
+    PcvModuleId module;
+    const char* name;
+    ClkrstSession session{};
+    u32 original_hz = 0;
+};
 
-void restore_cpu_clock() {
-    if (!serviceIsActive(&g_cpu_clock_session.s)) return;
-    const Result rc = clkrstSetClockRate(&g_cpu_clock_session, g_original_cpu_clock_hz);
+ClockBoost g_cpu_clock{PcvModuleId_CpuBus, "CPU"};
+ClockBoost g_gpu_clock{PcvModuleId_GPU, "GPU"};
+bool g_clock_service_active = false;
+
+void restore_clock(ClockBoost& clock) {
+    if (!serviceIsActive(&clock.session.s)) return;
+    const Result rc = clkrstSetClockRate(&clock.session, clock.original_hz);
     if (R_FAILED(rc))
-        rt::log("Switch 2: CPU clock restore to %u Hz failed: %08X", g_original_cpu_clock_hz, unsigned(rc));
-    clkrstCloseSession(&g_cpu_clock_session);
-    clkrstExit();
+        rt::log("Switch 2: %s clock restore to %u Hz failed: %08X", clock.name, clock.original_hz, unsigned(rc));
+    else
+        rt::log("Switch 2: %s clock restore requested: %u Hz", clock.name, clock.original_hz);
+    clkrstCloseSession(&clock.session);
 }
 
-void boost_cpu_clock() {
-    if (serviceIsActive(&g_cpu_clock_session.s)) return;
-    // Request 1.7 GHz for the game; leave GPU and memory clocks alone.
-    constexpr u32 kCpuClockHz = 1'700'000'000;
-    Result rc = clkrstInitialize();
+void boost_clock(ClockBoost& clock, u32 target_hz) {
+    Result rc = clkrstOpenSession(&clock.session, clock.module, 3);
     if (R_FAILED(rc)) {
-        rt::log("Switch 2: CPU clock service unavailable: %08X", unsigned(rc));
+        rt::log("Switch 2: %s clock session failed: %08X", clock.name, unsigned(rc));
         return;
     }
-    rc = clkrstOpenSession(&g_cpu_clock_session, PcvModuleId_CpuBus, 3);
-    if (R_FAILED(rc)) {
-        rt::log("Switch 2: CPU clock session failed: %08X", unsigned(rc));
-        clkrstExit();
+    rc = clkrstGetClockRate(&clock.session, &clock.original_hz);
+    if (R_FAILED(rc) || clock.original_hz == 0) {
+        rt::log("Switch 2: cannot read original %s clock (%08X); skipping boost", clock.name, unsigned(rc));
+        clkrstCloseSession(&clock.session);
         return;
     }
-    rc = clkrstGetClockRate(&g_cpu_clock_session, &g_original_cpu_clock_hz);
-    if (R_FAILED(rc) || std::atexit(restore_cpu_clock) != 0) {
-        rt::log("Switch 2: cannot preserve CPU clock for exit (query result %08X); skipping boost", unsigned(rc));
-        clkrstCloseSession(&g_cpu_clock_session);
-        clkrstExit();
+    if (clock.original_hz >= target_hz) {
+        rt::log("Switch 2: %s clock already at %u Hz (target %u Hz)", clock.name, clock.original_hz, target_hz);
+        clkrstCloseSession(&clock.session);
         return;
     }
-    rc = clkrstSetClockRate(&g_cpu_clock_session, kCpuClockHz);
+    rc = clkrstSetClockRate(&clock.session, target_hz);
     if (R_FAILED(rc)) {
-        rt::log("Switch 2: CPU clock request for %u Hz failed: %08X", kCpuClockHz, unsigned(rc));
-        restore_cpu_clock();
+        rt::log("Switch 2: %s clock request for %u Hz failed: %08X", clock.name, target_hz, unsigned(rc));
+        restore_clock(clock);
         return;
     }
     u32 actual_hz = 0;
-    rc = clkrstGetClockRate(&g_cpu_clock_session, &actual_hz);
+    rc = clkrstGetClockRate(&clock.session, &actual_hz);
     if (R_SUCCEEDED(rc))
-        rt::log("Switch 2: CPU clock %u -> %u Hz (requested %u Hz)",
-                g_original_cpu_clock_hz, actual_hz, kCpuClockHz);
+        rt::log("Switch 2: %s clock %u -> %u Hz (requested %u Hz)",
+                clock.name, clock.original_hz, actual_hz, target_hz);
     else
-        rt::log("Switch 2: CPU clock requested %u Hz; readback failed: %08X", kCpuClockHz, unsigned(rc));
+        rt::log("Switch 2: %s clock requested %u Hz; readback failed: %08X", clock.name, target_hz, unsigned(rc));
+}
+}  // namespace
+
+void restore_clocks() {
+    if (!g_clock_service_active) return;
+    restore_clock(g_gpu_clock);
+    restore_clock(g_cpu_clock);
+    clkrstExit();
+    g_clock_service_active = false;
+}
+
+void boost_clocks() {
+    if (g_clock_service_active) return;
+    const Result rc = clkrstInitialize();
+    if (R_FAILED(rc)) {
+        rt::log("Switch 2: clock service unavailable: %08X", unsigned(rc));
+        return;
+    }
+    if (std::atexit(restore_clocks) != 0) {
+        rt::log("Switch 2: cannot register clock restoration; skipping boosts");
+        clkrstExit();
+        return;
+    }
+    g_clock_service_active = true;
+    boost_clock(g_cpu_clock, 1'700'000'000);
+
+    // GPU boost is reserved for explicit clock comparisons.
+    const char* gpu_boost = std::getenv("WRC4_GPU_BOOST");
+    if (gpu_boost && std::string_view(gpu_boost) == "1")
+        boost_clock(g_gpu_clock, 1'007'000'000);
 }
 #endif
 

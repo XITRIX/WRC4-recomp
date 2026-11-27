@@ -149,6 +149,17 @@ a full lift and then publishes one registry. Its fresh base tables supersede
 older sparse supplements. A failed replacement removes the combined source
 list so incomplete output cannot appear ready to build.
 
+Selected replacements can opt in to x87 memory fusion with
+`x87_memory_fusion` in the replacement configuration. For these routines,
+the lifter emits a single double-precision operation for adjacent
+memory `fld`, `fadd` or `fmul`, and memory `fstp` in one basic block. The
+result and physical x87 slot state agree with the ordinary emitter.
+The graft verifies each triple against the cached instruction comments and
+preserves the surrounding cached body. Write-watch builds select the cached
+sequence for precise diagnostic state.
+`tests/d3dx9/run_preshader.py` compares both emissions of the local D3DX
+evaluator on synthetic programs with varied instruction and lane counts.
+
 The source-validation CI runs these discovery and replacement regressions
 alongside the module, flags and XADD suites. All fixtures are synthetic; none
 requires the original installation, extracted DLLs or game-derived output.

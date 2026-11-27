@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
   "functions": [],
-  "full_discovery_entries": "mmx-functions.txt"
+  "full_discovery_entries": "replacement-functions.txt",
+  "x87_memory_fusion": ["0x300EDDBA"]
 }

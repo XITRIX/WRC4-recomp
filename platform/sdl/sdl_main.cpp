@@ -46,8 +46,8 @@ namespace switch_platform {
 bool check_launch_mode();
 void report_missing_game(const std::string& dir);
 #if defined(__SWITCH2__)
-void boost_cpu_clock();
-void restore_cpu_clock();
+void boost_clocks();
+void restore_clocks();
 #endif
 }  // namespace switch_platform
 #endif
@@ -80,9 +80,9 @@ void on_main(F&& f) {
 [[noreturn]] void exit_process(uint32_t code) {
     on_main([code] {
         struct ExitOperations {
-            void restore_cpu_clock() {
+            void restore_clocks() {
 #if defined(__SWITCH2__)
-                switch_platform::restore_cpu_clock();
+                switch_platform::restore_clocks();
 #endif
             }
             switch_platform::ApplicationExitRequest request_exit() {
@@ -129,6 +129,24 @@ void configure_console_output() {
     const auto settings=shim::launcher::load_graphics_settings(error);
     if(error.empty()&&settings.width==1920&&settings.height==1080){g_output_width=1920;g_output_height=1080;}
     rt::log("Switch Vulkan output configured: %dx%d",g_output_width,g_output_height);
+#if defined(__SWITCH2__)
+    // SDL passes the default NWindow to vkCreateViSurfaceNN. Set its VRR
+    // policy after Borealis exits and before OunceVK creates the game layer.
+    const char* vrr = std::getenv("WRC4_SWITCH2_VRR");
+    if (!vrr) {
+        rt::log("Switch 2 VRR policy: SDK default (allowed)");
+    } else if (std::strcmp(vrr, "0") == 0 || std::strcmp(vrr, "1") == 0) {
+        const bool enabled = vrr[0] == '1';
+        const Result rc = nwindowSetVrr(nwindowGetDefault(), enabled);
+        if (R_SUCCEEDED(rc)) {
+            rt::log("Switch 2 VRR policy: %s (display mode unverified)", enabled ? "allowed" : "declined");
+        } else {
+            rt::log("Switch 2 VRR policy request failed: 0x%08X", rc);
+        }
+    } else {
+        rt::log("Switch 2 VRR policy: expected WRC4_SWITCH2_VRR=0 or 1, using SDK default");
+    }
+#endif
 }
 #endif
 
@@ -809,7 +827,7 @@ int main(int argc, char** argv) {
         rt::set_discovery_log(data + "/recomp_discovered.txt");
         tee_stderr(data + "/wrc4.log");
 #if defined(__SWITCH2__)
-        switch_platform::boost_cpu_clock();
+        switch_platform::boost_clocks();
 #endif
 #if defined(WRC4_SWITCH_DXVK)
         if (!switch_platform::check_c11_abis()) {

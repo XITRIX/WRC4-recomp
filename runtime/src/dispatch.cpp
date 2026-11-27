@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 
@@ -20,6 +21,41 @@ namespace {
 std::mutex g_mu;
 std::unordered_map<uint32_t, recomp_fn> g_thunks;
 std::unordered_map<uint32_t, recomp_fn> g_extra;  // functions registered at run time
+
+constexpr uint32_t kThunkStride = 16;
+constexpr uint32_t kThunkSlots = uint32_t(((uint64_t{1} << 32) - kThunkBase) / kThunkStride);
+static_assert((kThunkBase % kThunkStride) == 0);
+
+struct ThunkIndex {
+    std::atomic<recomp_fn> slots[kThunkSlots]{};
+};
+std::atomic<ThunkIndex*> g_active_thunk_index{nullptr};
+
+bool is_thunk_slot(uint32_t address) {
+    return address >= kThunkBase && address % kThunkStride == 0;
+}
+
+ThunkIndex* thunk_index_for_registration() {
+    static const auto index = []() -> std::unique_ptr<ThunkIndex> {
+        const char* value = std::getenv("WRC4_THUNK_INDEX");
+        if (!value || value[0] != '1' || value[1] != '\0') return {};
+        if (!std::atomic<recomp_fn>::is_always_lock_free) return {};
+        // The loader requires PE images to end below this range. Check the
+        // immutable, sorted function tables as well, so a nonstandard registry
+        // still gives guest code precedence over runtime registrations.
+        for (uint32_t i = 0; i < recomp_module_count; ++i) {
+            const auto& module = recomp_modules[i];
+            if (module.function_count && module.functions[module.function_count - 1].addr >= kThunkBase)
+                return {};
+        }
+        return std::unique_ptr<ThunkIndex>(new (std::nothrow) ThunkIndex{});
+    }();
+    return index.get();
+}
+
+uint32_t thunk_slot(uint32_t address) {
+    return (address - kThunkBase) / kThunkStride;
+}
 
 std::string g_discovery_log = "recomp_discovered.txt";
 
@@ -40,7 +76,7 @@ void set_discovery_log(const std::string& path) { g_discovery_log = path; }
 
 uint32_t alloc_thunk(recomp_fn fn) {
     static std::atomic<uint32_t> next{kThunkBase + 0xC0000};
-    const uint32_t a = next.fetch_add(16);
+    const uint32_t a = next.fetch_add(kThunkStride);
     register_thunk(a, fn);
     return a;
 }
@@ -48,6 +84,13 @@ uint32_t alloc_thunk(recomp_fn fn) {
 void register_thunk(uint32_t addr, recomp_fn fn) {
     std::lock_guard lk(g_mu);
     g_thunks[addr] = fn;
+    if (is_thunk_slot(addr)) {
+        if (auto* index = thunk_index_for_registration()) {
+            index->slots[thunk_slot(addr)].store(fn, std::memory_order_release);
+            if (!g_active_thunk_index.load(std::memory_order_relaxed))
+                g_active_thunk_index.store(index, std::memory_order_release);
+        }
+    }
     invalidate_cached();  // retire cached mappings on every guest thread
 }
 
@@ -92,6 +135,14 @@ recomp_fn lookup_slow(uint32_t addr) {
 }  // namespace
 
 recomp_fn lookup(uint32_t addr) {
+    if (addr >= kThunkBase) {
+        const auto* index = g_active_thunk_index.load(std::memory_order_acquire);
+        if (index && is_thunk_slot(addr)) {
+            if (auto fn = index->slots[thunk_slot(addr)].load(std::memory_order_acquire))
+                return fn;
+        }
+    }
+
     const uint64_t generation = g_cache_generation.load(std::memory_order_acquire);
     if (!g_cache) {
         g_cache = std::make_unique<LookupCache>();

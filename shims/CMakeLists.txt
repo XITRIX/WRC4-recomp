@@ -13,7 +13,10 @@ add_library(wrc4_shims OBJECT
   launcher/graphics_settings.cpp
   game/text_dialog.cpp
   game/name_limits.cpp
+  game/skinning.cpp
+  game/effect_parameter.cpp
   d3dx9/math.cpp
+  d3dx9/effect_matrix.cpp
   vfs.cpp
   kernel32/sync.cpp
   kernel32/memory.cpp

@@ -38,8 +38,9 @@ if [ "$MODE" = all ] || [ "$MODE" = libraries ]; then
     fi
     bash tools/scripts/prepare_sources.sh --dxvk-only
     WRC4_DEPS_PREFIX="$BASE_DEPS" python3 tools/scripts/prepare_switch_dxvk.py --switch2
-    if [ -f build/dxvk/switch2/meson-private/coredata.dat ]; then RECONFIGURE=(--reconfigure); else RECONFIGURE=(); fi
-    meson setup "${RECONFIGURE[@]}" build/dxvk/switch2 build/src/dxvk-switch2         --cross-file build/dxvk/switch2.cross --buildtype=release         -Denable_d3d9=true -Denable_dxgi="$DX11" -Denable_d3d11="$DX11" -Denable_d3d10=false -Denable_d3d8=false         -Dnative_sdl3=enabled -Dnative_sdl2=disabled -Dnative_glfw=disabled
+    MESON_SETUP=(meson setup)
+    if [ -f build/dxvk/switch2/meson-private/coredata.dat ]; then MESON_SETUP+=(--reconfigure); fi
+    "${MESON_SETUP[@]}" build/dxvk/switch2 build/src/dxvk-switch2         --cross-file build/dxvk/switch2.cross --buildtype=release         -Denable_d3d9=true -Denable_dxgi="$DX11" -Denable_d3d11="$DX11" -Denable_d3d10=false -Denable_d3d8=false         -Dnative_sdl3=enabled -Dnative_sdl2=disabled -Dnative_glfw=disabled
     ninja -C build/dxvk/switch2 -j"$JOBS"
     python3 tools/scripts/prepare_switch_dxvk.py --switch2 --archive
 fi

@@ -125,6 +125,7 @@ bool lift_program(const PeImage& img, const Disasm& dis, const Discovery& disc, 
                 for (size_t i = k * per; i < std::min(funcs.size(), (k + 1) * per); ++i) {
                     FnLifter fl(img, dis, disc, *funcs[i], lifted, part[t], resumable.count(funcs[i]->start) != 0);
                     fl.check_esp = opt.check_esp;
+                    fl.fuse_x87_memory = opt.x87_memory_fusion.contains(funcs[i]->start);
                     std::string body = fl.emit();
                     if (opt.hooks.count(funcs[i]->start)) {
                         const std::string name = FnLifter::fn_name(funcs[i]->start);

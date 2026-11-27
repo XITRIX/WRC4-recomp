@@ -62,6 +62,41 @@ has not been made compatible with the platform. Collect `wrc4.log`,
 `frame-times.csv`, private graphics settings and relevant environment overrides
 before another launch replaces them. A finished stage does not establish 60 FPS.
 
+The local CPU benchmarks run with `python3 tests/skinning/run.py` after lifting
+the game, and `python3 tests/d3d9_staging/run_vertex_read.py --bench`. The first
+uses synthetic vertices and palettes with the locally lifted reference body.
+The second times the production D3D9 bridge with a synthetic buffer backend.
+
+On Switch 2, use `sdmc:/switch/wrc4/env.txt` for an A/B run of the same Finland
+stage at 720p. Start with the two CPU options set to `0`, then repeat with
+`WRC4_ENGINE_SKINNING=1` and `WRC4_VERTEX_READ_CACHE=1`. Keep VSync, AA, car
+and VRR policy matched. Compare average FPS and p99 frame intervals in the
+driving window. `WRC4_VERTEX_READ_PROFILE=1` adds counters for total,
+managed, and reused read bytes. Enable it on both sides if comparing counters.
+
+The render-thread trial keeps the CPU options enabled and samples guest
+thread 260 with `WRC4_PROFILE_PC_TID=260`. The additional opt-in options are
+`WRC4_D3D9_PROXY_INDEX=1`, `WRC4_D3D9_SPLIT_BUFFER_LOCK=1`,
+`WRC4_EFFECT_PARAM_COMPARE=1`, and `WRC4_D3DX_EFFECT_MATRIX=1`. Start from a
+fresh launch to reapply the CPU clock, and compare the clock readbacks and
+matched race windows along with p99. The baseline and matching ELF are under
+`build/render-thread/`. Keep the exact ELF for each sampled NRO.
+
+The effect and upload trial uses the same render profile and additionally
+sets `WRC4_D3D9_BUFFER_SNAPSHOT=1`, `WRC4_D3D9_BUFFER_SNAPSHOT_STATS=1` and
+`WRC4_THUNK_INDEX=1`. The DXVK log reports the CPU copy bytes avoided by
+eligible whole-buffer uploads. Run `python3 tests/d3dx9/run_preshader.py`
+after applying the D3DX9 replacements. On a prepared Switch 2 DXVK source
+tree, `python3 tests/d3d9_staging/run_buffer_snapshot.py` exercises the
+backend copy ordering. `python3 tests/runtime/run_thunk_index.py --bench`
+checks the dispatch lookup and measures aligned thunk throughput.
+
+For the presentation comparison, keep the CPU options fixed and test
+`WRC4_SWITCH2_VRR=0` and then `WRC4_SWITCH2_VRR=1`. The app requests the
+policy through the game window after the launcher closes. Omitting the option
+keeps the SDK's default permission for VRR. The startup log confirms the
+request. Verify display behavior on the console or a compatible VRR TV.
+
 Experimental application-side pacing comparison (not yet the default): set
 `WRC4_FRAME_RATE=60 DXVK_CONFIG="d3d9.maxFrameRate = 0"` for a fresh process.
 This spaces native device Present submissions and reanchors after missed

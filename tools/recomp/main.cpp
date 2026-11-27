@@ -22,7 +22,7 @@
 using namespace recomp;
 
 static int usage() {
-    std::fprintf(stderr, "usage: recomp analyze|lift <exe> [--out <dir>] [--include-dead] [--module <identifier>] [--image-base <address>] [--no-reloc-entries] [--only-entries --entries <file> --external-entries <file>] [--emit-only <file> --link-entries <file>]\n       recomp disasm <exe> <hex addr> [count]\n");
+    std::fprintf(stderr, "usage: recomp analyze|lift <exe> [--out <dir>] [--include-dead] [--module <identifier>] [--image-base <address>] [--no-reloc-entries] [--only-entries --entries <file> --external-entries <file>] [--emit-only <file> --link-entries <file>] [--fuse-x87-memory <file>]\n       recomp disasm <exe> <hex addr> [count]\n");
     return 2;
 }
 
@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
     bool check_esp = false;
     bool no_reloc_entries = false;
     bool only_entries = false;
-    std::vector<std::string> entry_files, hook_files, external_files, emit_files, link_files;
+    std::vector<std::string> entry_files, hook_files, external_files, emit_files, link_files, x87_files;
     for (int i = 3; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--module") && i + 1 < argc) module = argv[++i];
         else if (!std::strcmp(argv[i], "--image-base") && i + 1 < argc) {
@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else if (!std::strcmp(argv[i], "--entries") && i + 1 < argc) entry_files.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--hooks") && i + 1 < argc) hook_files.push_back(argv[++i]);
+        else if (!std::strcmp(argv[i], "--fuse-x87-memory") && i + 1 < argc) x87_files.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--include-dead")) include_dead = true;
         else if (!std::strcmp(argv[i], "--check-esp")) check_esp = true;
         else if (!std::strcmp(argv[i], "--no-reloc-entries")) no_reloc_entries = true;
@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
     if (cmd != "analyze" && cmd != "lift" && cmd != "disasm") return usage();
     if ((!emit_files.empty() || !link_files.empty()) && (cmd != "lift" || only_entries)) return usage();
     if (!link_files.empty() && emit_files.empty()) return usage();
+    if (!x87_files.empty() && cmd != "lift") return usage();
 
     auto ident_start = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
     if (module.empty() || !ident_start(module.front()) ||
@@ -182,14 +184,16 @@ int main(int argc, char** argv) {
         lo.include_dead = include_dead;
         lo.check_esp = check_esp;
         lo.force_resumable = only_entries;
-        std::vector<uint32_t> emit, links, hooks;
+        std::vector<uint32_t> emit, links, hooks, x87_functions;
         if (!read_addresses(emit_files, emit, err) || !read_addresses(link_files, links, err) || !read_addresses(hook_files, hooks, err) ||
+            !read_addresses(x87_files, x87_functions, err) ||
             (!emit_files.empty() && emit.empty()) || (!link_files.empty() && links.empty())) {
             std::fprintf(stderr, "error: %s\n", err.empty() ? "empty emission/link entries" : err.c_str()); return 1;
         }
         lo.emit_entries.insert(emit.begin(), emit.end());
         lo.link_entries.insert(links.begin(), links.end());
         lo.hooks.insert(hooks.begin(), hooks.end());
+        lo.x87_memory_fusion.insert(x87_functions.begin(), x87_functions.end());
         LiftStats ls;
         if (!lift_program(*img, dis, disc, lo, ls, err)) {
             std::fprintf(stderr, "error: %s\n", err.c_str());

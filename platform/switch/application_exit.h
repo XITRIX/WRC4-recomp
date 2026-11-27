@@ -14,7 +14,7 @@ struct ApplicationExitRequest {
 // Operations are injectable so the actual production ordering is host-tested.
 template <typename Operations>
 void exit_application(Operations& operations, uint32_t code) {
-    operations.restore_cpu_clock();
+    operations.restore_clocks();
     const ApplicationExitRequest request = operations.request_exit();
     operations.report_and_flush(request);
     if (request.active && request.result == 0)

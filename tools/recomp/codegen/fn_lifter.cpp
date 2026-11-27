@@ -574,9 +574,17 @@ void FnLifter::emit_block(size_t bi) {
         if (k != BlockEnd::Fallthrough && !(k == BlockEnd::TailCall && fw != Flow::Jump) && k != BlockEnd::Invalid)
             --body;
     }
+    size_t unfolded_end = 0;
     for (size_t i = 0; i < body; ++i) {
         LInsn& li = lb.insns[i];
         cur_index_ = i;
+        // Groups are confined to a single basic block. Keep all original
+        // instructions available when precise write-watch state is required.
+        if (fuse_x87_memory && !unfolded_end && i + 2 < body &&
+            lift_x87_memory_group(li.in, lb.insns[i + 1].in, lb.insns[i + 2].in)) {
+            line("#else");
+            unfolded_end = i + 3;
+        }
         char text[128];
         dis_.format(li.in, text, sizeof text);
         std::string comment = text;
@@ -601,6 +609,10 @@ void FnLifter::emit_block(size_t bi) {
         }
         indent_.resize(indent_.size() - 4);
         line("}}");
+        if (unfolded_end == i + 1) {
+            line("#endif");
+            unfolded_end = 0;
+        }
     }
     if (!lb.insns.empty()) {
         char text[128];

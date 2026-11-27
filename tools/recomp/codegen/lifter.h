@@ -27,6 +27,8 @@ struct LiftOptions {
     // Existing native bodies available to selected output; preserve direct
     // calls without emitting or rediscovering those bodies.
     std::set<uint32_t> link_entries;
+    // Verified routines eligible for folding balanced x87 memory operations.
+    std::set<uint32_t> x87_memory_fusion;
 };
 
 struct LiftStats {

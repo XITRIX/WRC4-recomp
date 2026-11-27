@@ -674,3 +674,8 @@
 # Original registrations 0052F388..0052F4C8; dispatcher 0050112D returns 0050112F.
 # Entry 005187E0, RET at 00518887; direct callee 00517FE0 already registered.
 005187E0
+
+# Switch 2 Career startup calls this virtual getter through vtable 00EEA604
+# slot 1, returning to 00C554A7. The original routine is MOV EAX,011760D8
+# followed by RET at 00CA8555 and INT3 padding.
+00CA8550

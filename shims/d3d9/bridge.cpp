@@ -16,6 +16,7 @@
 #include <dxvk_async.h>
 #endif
 #include "../input/touch_d3d9.h"
+#include "../com/proxy_address_index.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -44,6 +45,11 @@
 #include "capture.h"
 #include "frame_timing.h"
 #include "present_deadline.h"
+
+#if defined(__SWITCH2__) && defined(WRC4_SWITCH_DXVK)
+extern "C" HRESULT wrc4D3D9UnlockWholeBuffer(
+    void* buffer, bool index_buffer, const void* data, uint32_t size) __attribute__((weak));
+#endif
 
 namespace shim {
 void* host_window(uint32_t hwnd);
@@ -78,7 +84,9 @@ uint32_t wrap(I* p);
 uint32_t wrap_by_iid(const GUID& iid, void* obj);
 void on_release(uint32_t proxy);
 
+#define WRC4_ENABLE_D3D9_PROXY_INDEX
 #include "../com/bridge_core.h"
+#undef WRC4_ENABLE_D3D9_PROXY_INDEX
 
 std::atomic<uint32_t> g_marked_ps{0};  // debug: pixel shader whose CTAB names WRC4_WATCH_PS_CONST
 
@@ -86,10 +94,98 @@ std::atomic<uint32_t> g_marked_ps{0};  // debug: pixel shader whose CTAB names W
 // every frame); the shadow mirrors the buffer, so only READONLY locks copy in.
 struct BufferShadow {
     uint32_t guest = 0, size = 0;
-    struct Lock { uint32_t offset, size; uint8_t* host; bool readonly; };
+    struct Lock {
+        uint32_t offset, size;
+        uint8_t* host;
+        bool readonly;
+        bool backend_whole_write = false;
+    };
     std::vector<Lock> locks;
+    struct ReadCache {
+        bool eligible = false;
+        std::atomic<unsigned> pending_unlocks{0};
+        uintptr_t host_base = 0;
+        uint32_t first = 0, end = 0;
+
+        void invalidate() { end = 0; }
+    } read_cache;
 };
 std::unordered_map<uint32_t, BufferShadow> g_shadows;
+
+std::recursive_mutex& buffer_shadow_mutex() {
+    static const bool split = [] {
+        const char* value = std::getenv("WRC4_D3D9_SPLIT_BUFFER_LOCK");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    // Native Lock returns before this mutex is acquired. Whole-buffer
+    // commits also consume the guest shadow while holding it.
+    static std::recursive_mutex shadow_mutex;
+    return split ? shadow_mutex : g_mu;
+}
+
+bool vertex_read_cache_enabled() {
+    static const bool enabled = [] {
+        const char* setting = std::getenv("WRC4_VERTEX_READ_CACHE");
+        return setting && std::strcmp(setting, "1") == 0;
+    }();
+    return enabled;
+}
+
+void set_vertex_read_cache(uint32_t proxy, bool eligible) {
+    if (!vertex_read_cache_enabled() || !proxy) return;
+    std::lock_guard lk(buffer_shadow_mutex());
+    auto it = g_shadows.find(proxy);
+    if (it == g_shadows.end() && eligible) it = g_shadows.try_emplace(proxy).first;
+    if (it == g_shadows.end()) return;
+    it->second.read_cache.eligible = eligible;
+    it->second.read_cache.invalidate();
+}
+
+void invalidate_vertex_read_caches() {
+    if (!vertex_read_cache_enabled()) return;
+    std::lock_guard lk(buffer_shadow_mutex());
+    for (auto& entry : g_shadows)
+        entry.second.read_cache.invalidate();
+}
+
+bool readable_managed_vertex_buffer(DWORD usage, D3DPOOL pool) {
+    return pool == D3DPOOL_MANAGED && !(usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY));
+}
+
+// Called with the shadow mutex held. Native Lock and Unlock still run for every
+// request. Reuse a copied guest range only while the backend's mapping matches.
+bool reuse_vertex_read(BufferShadow& sh, const void* host, uint32_t offset, uint32_t size, bool eligible) {
+    auto& cache = sh.read_cache;
+    if (!eligible || !size || !host || !sh.locks.empty() ||
+        cache.pending_unlocks.load(std::memory_order_acquire)) {
+        cache.invalidate();
+        return false;
+    }
+    const uintptr_t base = reinterpret_cast<uintptr_t>(host) - offset;
+    if (cache.end && base == cache.host_base && offset >= cache.first && offset + size <= cache.end) return true;
+    cache.host_base = base;
+    cache.first = offset;
+    cache.end = offset + size;
+    return false;
+}
+
+void profile_vertex_read(uint32_t size, bool eligible, bool reused) {
+    static const bool enabled = [] {
+        const char* setting = std::getenv("WRC4_VERTEX_READ_PROFILE");
+        return setting && std::strcmp(setting, "1") == 0;
+    }();
+    if (!enabled) return;
+    // Access is serialized by the shadow mutex held by buf_lock.
+    static uint64_t calls = 0, total_bytes = 0, eligible_bytes = 0, reused_bytes = 0;
+    ++calls;
+    total_bytes += size;
+    if (eligible) eligible_bytes += size;
+    if (reused) reused_bytes += size;
+    if (calls == 1 || calls % 1024 == 0)
+        rt::log("d3d9: vertex READONLY locks=%llu bytes=%llu managed_read_bytes=%llu reused_bytes=%llu",
+                static_cast<unsigned long long>(calls), static_cast<unsigned long long>(total_bytes),
+                static_cast<unsigned long long>(eligible_bytes), static_cast<unsigned long long>(reused_bytes));
+}
 
 // Wraps with the object's most-derived interface when the static type is a base.
 template <typename I>
@@ -282,13 +378,18 @@ uint32_t surface_upload_or_original(X86*c,const Args&a) {
     return uint32_t(result);
 }
 // End D3DX same-format upload fast path.
-void on_release(uint32_t proxy) { drop_shadows(proxy);drop_surface_upload(proxy); }
+void on_release(uint32_t proxy) {
+    set_vertex_read_cache(proxy, false);
+    drop_shadows(proxy);
+    drop_surface_upload(proxy);
+}
 
 // Hand-written bridges (defined below the generated vtables).
 void d3d_create_device(X86* c);
 void dev_reset(X86* c);
 void dev_create_texture(X86* c);
 void dev_create_vertex_buffer(X86* c);
+void dev_process_vertices(X86* c);
 void dev_create_index_buffer(X86* c);
 void dev_set_vertex_shader(X86* c);
 void dev_draw_indexed_primitive(X86* c);
@@ -331,6 +432,7 @@ OVERRIDE(IDirect3DDevice9, Present, dev_present)
 OVERRIDE(IDirect3DDevice9, Reset, dev_reset)
 OVERRIDE(IDirect3DDevice9, CreateTexture, dev_create_texture)
 OVERRIDE(IDirect3DDevice9, CreateVertexBuffer, dev_create_vertex_buffer)
+OVERRIDE(IDirect3DDevice9, ProcessVertices, dev_process_vertices)
 OVERRIDE(IDirect3DDevice9, CreateIndexBuffer, dev_create_index_buffer)
 OVERRIDE(IDirect3DDevice9, SetVertexShader, dev_set_vertex_shader)
 OVERRIDE(IDirect3DDevice9, DrawIndexedPrimitive, dev_draw_indexed_primitive)
@@ -401,6 +503,7 @@ void dev_reset(X86* c) {
     D3DPRESENT_PARAMETERS* p = pp.get();
     pp.apply_window(HWND(host_window(0)));
     const HRESULT hr = self ? self->Reset(p) : D3DERR_INVALIDCALL;
+    invalidate_vertex_read_caches();
     pp.done();
     rt::log("d3d9: Reset %ux%u -> 0x%08X", p ? p->BackBufferWidth : 0, p ? p->BackBufferHeight : 0, uint32_t(hr));
     c->eax = uint32_t(hr);
@@ -847,6 +950,15 @@ void log_vertices(const char* what, const uint8_t* data, uint32_t stride) {
     }
     rt::log("d3d9: %s stride %u:%s", what, stride, line.c_str());
 }
+
+bool log_shadow_vertices(const char* what, uint32_t proxy, uint32_t offset, uint32_t stride) {
+    std::lock_guard lk(buffer_shadow_mutex());
+    auto sh = g_shadows.find(proxy);
+    if (sh == g_shadows.end() || !sh->second.guest) return false;
+    log_vertices(what, rt::host_ptr(sh->second.guest + offset), stride);
+    return true;
+}
+
 void dev_draw_primitive_up(X86* c) {  // (type, count, data, stride)
     const Args a{c};
     auto* self = static_cast<IDirect3DDevice9*>(to_host(a[0]));
@@ -869,7 +981,6 @@ void dev_draw_primitive(X86* c) {  // (type, start vertex, count)
             std::lock_guard lk(g_mu);
             if (auto it = g_by_host.find(vb); it != g_by_host.end()) proxy = it->second;
         }
-        auto sh = g_shadows.find(proxy);
         rt::log("d3d9: DrawPrimitive type %u start %u count %u vb %08X off %u stride %u vs %08X", a[1], a[2], a[3], proxy, off,
                 stride, uint32_t(g_cur_vs));
         float vc[4 * 16];
@@ -1009,15 +1120,13 @@ void dev_draw_primitive(X86* c) {  // (type, start vertex, count)
                     std::lock_guard lk(g_mu);
                     if (auto it = g_by_host.find(sb); it != g_by_host.end()) sp = it->second;
                 }
-                if (auto sh2 = g_shadows.find(sp); sh2 != g_shadows.end())
-                    log_vertices("    stream data", rt::host_ptr(sh2->second.guest + so + el[i].Offset), ss);
-                else
+                if (!log_shadow_vertices("    stream data", sp, so + el[i].Offset, ss))
                     rt::log("    stream %u: vb %08X off %u stride %u (no shadow)", el[i].Stream, sp, so, ss);
                 if (sb) sb->Release();
             }
             decl->Release();
         }
-        if (sh != g_shadows.end()) log_vertices("  vb shadow", rt::host_ptr(sh->second.guest + off + a[2] * stride), stride);
+        log_shadow_vertices("  vb shadow", proxy, off + a[2] * stride, stride);
         if (vb) vb->Release();
     }
     c->eax = self ? uint32_t(self->DrawPrimitive(D3DPRIMITIVETYPE(a[1]), a[2], a[3])) : uint32_t(D3DERR_INVALIDCALL);
@@ -1039,9 +1148,7 @@ void dev_draw_indexed_primitive(X86* c) {  // (type, base vertex, min index, num
         }
         rt::log("d3d9: DrawIndexedPrimitive type %u base %d min %u n %u start %u count %u vb %08X off %u stride %u", a[1],
                 int32_t(a[2]), a[3], a[4], a[5], a[6], proxy, off, stride);
-        auto sh = g_shadows.find(proxy);
-        if (sh != g_shadows.end())
-            log_vertices("  vb shadow", rt::host_ptr(sh->second.guest + off + (int32_t(a[2]) + a[3]) * stride), stride);
+        log_shadow_vertices("  vb shadow", proxy, off + (int32_t(a[2]) + a[3]) * stride, stride);
         if (vb) vb->Release();
     }
     c->eax = self ? uint32_t(self->DrawIndexedPrimitive(D3DPRIMITIVETYPE(a[1]), INT(a[2]), a[3], a[4], a[5], a[6]))
@@ -1075,13 +1182,25 @@ void dev_create_vertex_buffer(X86* c) {
     auto* self = static_cast<IDirect3DDevice9*>(to_host(a[0]));
     IDirect3DVertexBuffer9* vb = nullptr;
     const HRESULT hr = self ? self->CreateVertexBuffer(a[1], a[2], a[3], D3DPOOL(a[4]), &vb, nullptr) : D3DERR_INVALIDCALL;
-    if (a[5]) wr32(a[5], SUCCEEDED(hr) ? wrap(vb) : 0);
+    if (a[5]) {
+        const uint32_t proxy = SUCCEEDED(hr) ? wrap(vb) : 0;
+        set_vertex_read_cache(proxy, !a[6] && readable_managed_vertex_buffer(a[2], D3DPOOL(a[4])));
+        wr32(a[5], proxy);
+    }
     if (a[6]) wr32(a[6], 0);
     if (FAILED(hr))
         rt::log("d3d9: CreateVertexBuffer(%u bytes, usage %X, fvf %X, pool %u) failed: %08X (caller %08X)", a[1], a[2],
                 a[3], a[4], uint32_t(hr), rd32(c->esp));
     c->eax = uint32_t(hr);
     c->esp += 4 * 8;
+}
+
+void dev_process_vertices(X86* c) {
+    // ProcessVertices can write a vertex buffer from the GPU. Disable caching
+    // for its destination until a new native buffer is created at this proxy.
+    set_vertex_read_cache(Args{c}[4], false);
+    constexpr auto method = &IDirect3DDevice9::ProcessVertices;
+    BridgeImpl<decltype(&IDirect3DDevice9::ProcessVertices), method>::fn()(c);
 }
 
 void dev_create_index_buffer(X86* c) {
@@ -1815,7 +1934,18 @@ void buf_lock(X86* c) {  // Lock(offset, size, void** ppbData, flags)
         Desc d{};
         self->GetDesc(&d);
         void* host = nullptr;
-        hr = self->Lock(a[1], a[2], &host, a[4]);
+        DWORD flags = a[4];
+        bool backend_whole_write = false;
+#if defined(__SWITCH2__) && defined(WRC4_SWITCH_DXVK)
+        static const bool snapshots = [] {
+            const char* value = std::getenv("WRC4_D3D9_BUFFER_SNAPSHOT");
+            return value && std::strcmp(value, "1") == 0 && wrc4D3D9UnlockWholeBuffer;
+        }();
+        backend_whole_write = snapshots && d.Pool == D3DPOOL_MANAGED && d.Size &&
+                              !a[1] && (!a[2] || a[2] == d.Size) && !(flags & ~DWORD(D3DLOCK_NOSYSLOCK));
+        if (backend_whole_write) flags |= 0x80000000u;
+#endif
+        hr = self->Lock(a[1], a[2], &host, flags);
         if (FAILED(hr)) {
             // The game never checks Lock: it memcpys into *ppbData regardless, and
             // a stale pointer there has overwritten its own buffer objects (seen on
@@ -1825,11 +1955,12 @@ void buf_lock(X86* c) {  // Lock(offset, size, void** ppbData, flags)
             if (logged++ < 20)
                 rt::log("d3d9: buffer Lock(offset %u, size %u, flags %X) on %u-byte buffer failed: %08X (caller %08X)", a[1],
                         a[2], a[4], d.Size, uint32_t(hr), rd32(c->esp));
-            std::lock_guard lk(g_mu);
+            std::lock_guard lk(buffer_shadow_mutex());
             BufferShadow& sh = g_shadows[a[0]];
+            sh.read_cache.invalidate();
             if (sh.guest && sh.size != d.Size && sh.locks.empty()) {
                 rt::heap_free(sh.guest);
-                sh = BufferShadow{};
+                sh.guest = 0;
             }
             if (!sh.guest) {
                 sh.size = d.Size;
@@ -1840,7 +1971,7 @@ void buf_lock(X86* c) {  // Lock(offset, size, void** ppbData, flags)
             sh.locks.push_back({off, 0, nullptr, true});  // nothing to copy back
         }
         if (SUCCEEDED(hr)) {
-            std::lock_guard lk(g_mu);
+            std::lock_guard lk(buffer_shadow_mutex());
             BufferShadow& sh = g_shadows[a[0]];
             // Shadows are keyed by the guest proxy address, which the heap reuses
             // once a buffer is released: the game releases a vertex buffer and
@@ -1849,7 +1980,8 @@ void buf_lock(X86* c) {  // Lock(offset, size, void** ppbData, flags)
             // proxy, whose vtable it zeroed). Match the shadow to this buffer.
             if (sh.guest && sh.size != d.Size && sh.locks.empty()) {
                 rt::heap_free(sh.guest);
-                sh = BufferShadow{};
+                sh.guest = 0;
+                sh.read_cache.invalidate();
             }
             if (!sh.guest) {
                 sh.size = d.Size;
@@ -1858,8 +1990,15 @@ void buf_lock(X86* c) {  // Lock(offset, size, void** ppbData, flags)
             const uint32_t off = std::min(a[1], sh.size);
             const uint32_t size = a[2] ? std::min(a[2], sh.size - off) : sh.size - off;
             const bool ro = (a[4] & D3DLOCK_READONLY) != 0;
-            if (ro) std::memcpy(rt::host_ptr(sh.guest + off), host, size);
-            sh.locks.push_back({off, size, static_cast<uint8_t*>(host), ro});
+            bool reused = false;
+            if constexpr (std::is_same_v<B, IDirect3DVertexBuffer9>) {
+                const bool eligible = (a[4] & ~DWORD(D3DLOCK_NOSYSLOCK)) == D3DLOCK_READONLY &&
+                                      readable_managed_vertex_buffer(d.Usage, d.Pool);
+                if (sh.read_cache.eligible) reused = reuse_vertex_read(sh, host, off, size, eligible);
+                if (ro) profile_vertex_read(size, eligible, reused);
+            }
+            if (ro && !reused) std::memcpy(rt::host_ptr(sh.guest + off), host, size);
+            sh.locks.push_back({off, size, static_cast<uint8_t*>(host), ro, backend_whole_write});
             wr32(a[3], sh.guest + off);
         }
     }
@@ -1875,21 +2014,54 @@ void buf_unlock(X86* c) {
         c->esp += 8;
         return;
     }
+    BufferShadow::ReadCache* cache = nullptr;
     {
-        std::lock_guard lk(g_mu);
+        std::lock_guard lk(buffer_shadow_mutex());
         auto it = g_shadows.find(a[0]);
-        if (it != g_shadows.end() && !it->second.locks.empty()) {
-            const auto l = it->second.locks.back();
-            it->second.locks.pop_back();
-            if (!l.host) {  // a failed Lock (scratch memory): the host buffer is not locked
-                c->eax = uint32_t(D3D_OK);
-                c->esp += 8;
-                return;
+        if (it != g_shadows.end()) {
+            auto& sh = it->second;
+            if (!sh.locks.empty()) {
+                const auto l = sh.locks.back();
+                sh.locks.pop_back();
+                if (!l.host) {  // a failed Lock (scratch memory): the host buffer is not locked
+                    c->eax = uint32_t(D3D_OK);
+                    c->esp += 8;
+                    return;
+                }
+                if (!l.readonly) {
+                    sh.read_cache.invalidate();
+#if defined(__SWITCH2__) && defined(WRC4_SWITCH_DXVK)
+                    if (l.backend_whole_write) {
+                        // A concurrent READONLY lock may copy into this same
+                        // guest shadow after native Lock returns. Keep it out
+                        // until the backend has consumed the staged write.
+                        c->eax = uint32_t(wrc4D3D9UnlockWholeBuffer(self, std::is_same_v<B, IDirect3DIndexBuffer9>,
+                                                                   rt::host_ptr(sh.guest), l.size));
+                        c->esp += 8;
+                        return;
+                    }
+#endif
+                    std::memcpy(l.host, rt::host_ptr(sh.guest + l.offset), l.size);
+                }
             }
-            if (!l.readonly) std::memcpy(l.host, rt::host_ptr(it->second.guest + l.offset), l.size);
+            if constexpr (std::is_same_v<B, IDirect3DVertexBuffer9>) {
+                if (sh.read_cache.eligible) {
+                    cache = &sh.read_cache;
+                    cache->pending_unlocks.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
         }
     }
-    c->eax = uint32_t(self->Unlock());
+    const HRESULT hr = self->Unlock();
+    // Buffer shadow entries stay in g_shadows even when their proxies retire.
+    if (cache) {
+        if (FAILED(hr)) {
+            std::lock_guard lk(buffer_shadow_mutex());
+            cache->invalidate();
+        }
+        cache->pending_unlocks.fetch_sub(1, std::memory_order_release);
+    }
+    c->eax = uint32_t(hr);
     c->esp += 8;
 }
 

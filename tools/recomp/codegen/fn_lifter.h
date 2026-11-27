@@ -85,6 +85,7 @@ public:
     bool lift_sse(LInsn& li);
     bool lift_mmx(LInsn& li);
     bool lift_x87(LInsn& li);
+    bool lift_x87_memory_group(const Insn& load, const Insn& operation, const Insn& store);
 
     const PeImage& img_;
     const Disasm& dis_;
@@ -98,6 +99,7 @@ public:
     bool flags_live_out = true;
     // Debug: compare esp at every ret with esp at entry (stack-imbalance hunting).
     bool check_esp = false;
+    bool fuse_x87_memory = false;
     std::vector<LBlock> blocks_;
     std::unordered_map<uint32_t, size_t> block_index_;
     std::string out_, indent_ = "    ";

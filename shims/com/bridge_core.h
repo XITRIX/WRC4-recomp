@@ -74,6 +74,18 @@ std::unordered_map<uint32_t, Entry> g_by_guest;
 std::unordered_map<IUnknown*, uint32_t> g_by_host;
 std::unordered_map<const VTableDesc*, uint32_t> g_vtables;
 
+#ifdef WRC4_ENABLE_D3D9_PROXY_INDEX
+constinit ProxyAddressIndex<IUnknown*> g_proxy_index;
+
+bool proxy_index_enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("WRC4_D3D9_PROXY_INDEX");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+#endif
+
 uint32_t guest_vtable(const VTableDesc& d) {
     auto it = g_vtables.find(&d);
     if (it != g_vtables.end()) return it->second;
@@ -98,6 +110,9 @@ uint32_t wrap_with(IUnknown* host, const VTableDesc& d) {
         if (old == g_by_guest.end() || old->second.desc == &d || !is_leaf_name(old->second.desc->name) ||
             !is_leaf_name(d.name))
             return it->second;
+#ifdef WRC4_ENABLE_D3D9_PROXY_INDEX
+        if (proxy_index_enabled()) g_proxy_index.retire(it->second);
+#endif
         static std::atomic<int> logged{0};
         if (logged++ < 20)
             rt::log("%s: host %p reused: %s proxy 0x%08X retired for a new %s", kBridge, static_cast<void*>(host),
@@ -111,6 +126,9 @@ uint32_t wrap_with(IUnknown* host, const VTableDesc& d) {
     wr32(p + 4, kProxyMagic);
     g_by_guest[p] = Entry{host, &d};
     g_by_host[host] = p;
+#ifdef WRC4_ENABLE_D3D9_PROXY_INDEX
+    if (proxy_index_enabled()) g_proxy_index.publish(p, host);
+#endif
     return p;
 }
 
@@ -132,6 +150,10 @@ bool com_timing_log_available() {
 }
 IUnknown* to_host(uint32_t guest) {
     if (!guest) return nullptr;
+#ifdef WRC4_ENABLE_D3D9_PROXY_INDEX
+    if (proxy_index_enabled())
+        if (auto* host = g_proxy_index.find(guest)) return host;
+#endif
     auto* cache = proxy_cache_enabled() ? &proxy_cache() : nullptr;
     if (cache)
         if (auto* host = cache->find(guest, g_proxy_generation.load(std::memory_order_acquire))) return host;
@@ -160,6 +182,9 @@ void forget(uint32_t guest) {
     std::lock_guard lk(g_mu);
     auto it = g_by_guest.find(guest);
     if (it == g_by_guest.end()) return;
+#ifdef WRC4_ENABLE_D3D9_PROXY_INDEX
+    if (proxy_index_enabled()) g_proxy_index.retire(guest);
+#endif
     g_by_host.erase(it->second.host);
     g_by_guest.erase(it);
     g_proxy_generation.fetch_add(1, std::memory_order_release);

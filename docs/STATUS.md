@@ -1,5 +1,186 @@
 # WRC4 port status
 
+The November 26 Switch 2 rebuild uses the updated SDK at `/opt/devkitpro`,
+with freshly rebuilt DXVK, FAudio, FFmpeg and application sources. Build
+`79e86d7cc0b0` is installed at `sdmc:/switch/wrc4/wrc4.nro`; the entire
+368,420,812-byte executable passed staged FTP readback before activation.
+The embedded icon matches the project JPEG. The previous executable is
+backed up on the console, the remote environment is unchanged, and the
+application-only upload excludes game assets and saves. SDK identities,
+build logs, package checks and the deployment report are recorded under
+`build/sdk-20261126/`. No console launch or gameplay test was performed.
+
+The November 26 Career crash log stops at an unregistered WRC4.exe callback
+`00CA8550`, called from `00C554A5` through vtable `00EEA604` slot 1.
+The pinned executable decodes this routine as `MOV EAX,011760D8; RET`.
+The supplemental entry list now includes it. The regenerated table registers
+the getter, and a local execution test checks its registers, arithmetic flags,
+and return stack across 4,096 input flag states. Both retrieved runs fail at
+the same callback. The final linked ELF dispatch table maps the guest entry
+to the newly compiled getter, and the installed build includes it. Career
+progression beyond this point requires a console retest. Evidence is under
+`build/sdk-20261126/career-crash/` and `career-linked-verification.json` in
+the parent directory.
+
+The Switch 2 build defaults to the CPU-only clock profile. The 1,007 MHz GPU
+option requires `WRC4_GPU_BOOST=1` for explicit comparisons. The AArch64 NRO is
+at `build/package/switch2/gpu-boost-off/wrc4.nro`. Race frame times with GPU
+boost still require a WRC 4 console run.
+
+The effect and upload build completed Finland at 720p and quit cleanly.
+In approximately matched 110-second driving windows, average FPS moved from
+43.56 to 43.72 (+0.4%), p99 intervals from 26.40 to 26.59 ms, and the longest
+interval from 61.59 to 52.89 ms. CPU, GPU, and memory clocks matched.
+The DXVK counters bracketed 167,936 avoided copies and 2.14 GB of avoided
+CPU copy traffic within the trial window. Render-thread CPU usage fell from
+96.1% to 91.9% of one core. Render-thread samples in the kernel condition
+wait rose from 55 of 1,755 to 140 of 1,940. The profile records more waiting
+on the existing guest synchronization path. It does not identify its
+producer. See `build/effect-buffer/trial-20261118T122350Z/comparison.json`
+and `render-profile.json`.
+
+The next effect and upload trial folds four repeated x87 memory arithmetic
+sequences in the D3DX preshader. The selective graft keeps the installed
+lifted body byte-for-byte outside those sequences. Mac tests against that
+body report 7–8% faster synthetic programs with matching output, stack
+bytes, and modeled x87 state. The Switch 2 DXVK trial uploads eligible
+whole managed-buffer writes from the existing staging allocation. Its
+deferred-GPU test cut CPU copies from 16 MiB to 8 MiB. The bridge serializes
+the staging read with concurrent read-only locks, and the backend retains
+the old allocation while a queued GPU copy can use it. Aligned runtime
+thunk lookup also uses an opt-in direct index. On the Mac, it measured
+2.22× faster for aligned thunks and 1.23× faster for a mixed guest-function
+and thunk workload against the prior dispatcher.
+Build `ceccfcf3ec94` and its trial flags were installed on Switch 2 with a
+full staged readback. The previous executable and settings are backed up.
+
+The Switch 2 render trial raised average Finland performance from 40.45 to
+43.56 FPS (7.7%). In 110-second driving windows aligned by race worker startup,
+at 720p with matching 1.69 GHz CPU, 561 MHz GPU, and 2.133 GHz memory clocks,
+p99 frame intervals fell from 28.75 to 26.40 ms, 1% lows rose from 28.91 to
+34.20 FPS, and intervals above 33.33 ms fell from 19 to 6. The longest
+interval was 61.59 ms versus 59.49 ms. Render-thread arbitration samples
+fell from 106 of 1,950 to 2 of 1,755. All four flags were enabled together.
+The most frequent remaining sampled costs include lifted D3DX effect
+execution, guest dispatch and buffer copies. The trial exited through the
+game menu. See `build/render-thread/trial-20261118T113944Z/comparison.json`
+and `render-profile.json` in the same directory.
+
+The optimizations remained enabled for a render-thread profile of a fresh 720p
+Finland run. It averaged 40.45 FPS with a 28.75 ms p99 in a 110-second driving
+window. Of 1,950 reported render instruction samples, 355 landed in the
+lifted D3DX runtime, 106 in mutex arbitration, 71 in the kernel condition
+wait, and 72 in memory copies. Saved call stacks identify registry lookups
+as a source of the arbitration, and DXVK draw-time uploads and bridge Unlock
+as sources of the copies. Time sampled in a kernel wait is wall time.
+Evidence and the pretrial ELF are under `build/render-thread/`.
+
+The render trial adds an opt-in atomic address index for D3D9 COM proxies, a
+separate mutex for vertex/index buffer shadows, and two fast paths for effect
+parameters. The index avoids the registry mutex for live aligned proxies.
+The ARM float matrix transpose preserves the lifted return ABI and x87 state
+and falls back to the original for exceptional formats or aliases. The
+engine's equality shortcut covers 4-, 8-, and 16-byte values and forwards
+changes to the original. Mac tests measured 19.34 to 5.06 ns per indexed
+lookup on 4,096 live proxies, 108.40 to 13.87 ns per float matrix conversion,
+and 1.68–1.89× faster parameter comparisons with one change in eight calls.
+The parameter comparison is slower in the all-changing case.
+Build `f73102e1001f` was installed with all four trial flags and verified by
+full executable readback. The previous executable and settings were backed up.
+
+The fresh-launch Switch 2 Finland trial completed at 720p and held 1.69 GHz CPU,
+561 MHz GPU, and 2.133 GHz memory. In approximately matched 110-second driving
+windows, the two CPU optimizations improved average FPS from 32.18 to 40.59
+(26.1%) and p99 frame time from 33.42 to 28.31 ms. The count of intervals longer
+than 33.33 ms fell from 39 to 7. The worst interval rose from 40.61 to 81.28 ms.
+The managed read cache avoided 10.02 GB of copies in the selected profiler
+window. The skinning worker's average CPU use fell from 84.1% to 52.7% of one
+core. The render thread now uses 92.9% of one core and is the busiest observed
+guest thread. Both runs used the default VRR policy. The comparison and
+symbolicated worker samples are in
+`build/evidence/switch2-startup-crash/finland-optimized-fresh-20261118T105311Z/`.
+
+The first Switch 2 run with both CPU optimizations enabled completed a 720p
+stage and quit through the game. In a 110-second driving window, the trial
+averaged 29.52 FPS with a 38.80 ms p99 frame interval at 1.10 GHz CPU. The
+previous 720p Finland baseline averaged 32.18 FPS with a 33.42 ms p99 at
+1.69 GHz. The trial started at 1.69 GHz and its CPU clock dropped after a
+243-second gap in presentation. The differing clocks prevent attributing
+the FPS difference to the optimizations. In the trial's driving window,
+the cache reused all 8.03 GB requested by 700,416 managed vertex read locks.
+The next comparison needs a full stage from a fresh launch at 1.69 GHz.
+See `comparison.json` in
+`build/evidence/switch2-startup-crash/finland-optimized-20261118T103901Z/`.
+
+Two opt-in CPU optimizations are ready for a Switch 2 Finland comparison.
+The ARM64 skinning hook at Engine.dll `0x100A8EC0` replaces the lifted
+per-vertex blend and two transform calls for the bulk of a validated batch.
+The original handles small or overlapping buffers and the final vertex.
+On an Apple M1 Max, the median four-influence benchmark dropped from 279.72 to
+27.83 ns/vertex for batches of 16 and from 280.81 to 5.80 ns/vertex at 4,096.
+It compares against the locally lifted body using the same D3DX transforms and
+checks rounded outputs, unaligned buffers, canaries and the guest stack ABI.
+The D3D9 bridge also reuses unchanged managed vertex-buffer data across
+eligible READONLY locks. Synthetic repeated full locks through the real bridge
+took 615.7 to 43.1 ns for 32 KiB and 4,524.6 to 41.8 ns for 256 KiB. The
+profiled WRC4 engine path requests full READONLY locks on managed buffers.
+Live reuse and stage frame times still need measurement.
+
+The Switch 2 build also has an optional native window VRR policy override.
+The SDK allows VRR by default. The policy log confirms the application request.
+Display activation and the effect on pacing are pending hardware testing.
+Both the macOS and Switch 2 builds link. The Mac import diagnostic still
+reports the same 369 unresolved slots as the prior packaged Mac build.
+The local NRO package and measurements are under `build/skinning/`.
+
+On Switch 2, the `54f9e2cc` SIMD build averaged 31.96 FPS in a representative
+110-second Finland window, against 31.48 FPS on the previous build with the same
+graphics and profiling settings. Median frame time fell from 31.62 to 31.09 ms
+and p99 from 34.03 to 33.63 ms. The largest frame interval increased from
+54.26 to 145.97 ms. The windows match approximately by elapsed driving time.
+The two native transforms and their wrappers account for 214 of 1,978 selected
+worker wall samples (10.8%), down from 268 of 1,967 (13.6%). The engine routine
+`100A8EC0` still accounts for 876 samples (44.3%). Its hottest sites map to the
+matrix blend loop, including weight checks, float-to-double conversion, and
+stack accesses to matrix elements. Vertex-buffer read copies also remain visible.
+See `simd-comparison.json` and `engine-hot-offsets.json` under
+`build/evidence/switch2-startup-crash/quit-finland-20261118T093713Z/`.
+
+The November 18 worker trial averaged 31.48 FPS over a representative 110-second
+Finland driving window. Of 2,558 wall samples taken from worker 352, 1,167 landed
+in the lifted engine function `100A8EC0`, 335 in the native D3DX transform shim,
+and 229 in `memmove`. Saved stack frames associate 215 of the `memmove` samples
+with vertex-buffer locking. The two `D3DXVec3` transforms now use ARM vector
+arithmetic and avoid the scalar matrix loop and stack copy in the previous
+Switch build. Explicit rounding also prevents the Switch GCC build from fusing
+the multiply-add operations. The production wrapper tests pass 10,000 exact
+rounding cases, unaligned addresses, overlapping outputs and original-export
+fallback. A synthetic macOS ARM64 benchmark of the wrappers takes about half
+the previous time per call. Switch 2 build `54f9e2cc` is installed and verified
+by full executable readback. The subsequent hardware comparison is above.
+Worker data is in `worker-analysis.json`
+under `build/evidence/switch2-startup-crash/quit-finland-20261118T092055Z/`.
+
+The November 18 Finland cache and render-thread sampling trial is saved under
+`build/evidence/switch2-startup-crash/quit-finland-20261118T091055Z/`.
+Across representative 110-second driving windows, the trial averaged 32.53 FPS
+versus 32.79 FPS for the baseline. The p99 interval was 33.18 ms versus 32.69 ms,
+and native Present still averaged 0.029 ms. The windows are matched approximately
+by elapsed driving time; the trial also enabled sampling, so it does not isolate
+the effect of the cache. No speedup was observed.
+
+Symbolication using the installed build's ELF finds that 453 of 2,354 selected
+render-thread wall samples (19.2%) are in the game's `WaitForSingleObjectEx`
+path. Proxy lock contention, buffer uploads and lifted guest execution also
+appear in the profile. The event's producer and cost are not yet established;
+time blocked is not evidence that the wait shim itself is slow. The busiest
+registered race worker, 352, again used about 85% of one core. The next test
+targets that worker with the existing sampler and turns the experimental cache
+back off. The new private environment was backed up and verified on the console;
+the executable, graphics settings and clocks were unchanged. See
+`frame-comparison.json`, `cpu-sample-symbols.json` and
+`worker-pc-env-deployment.json` in the run directory.
+
 The user confirms that Quit closes successfully with installed build `48d9e7ca`
 and that another entire Finland stage was completed. The diagnostic run is saved
 under `build/evidence/switch2-startup-crash/quit-finland-20261117T211651Z/`:
@@ -18,7 +199,7 @@ current profiler's overly broad "audio excluded" label. Unregistered native
 workers and GPU utilization are not measured. Native Present time alone does
 not rule out GPU waits in another API call.
 
-A controlled private-settings test now enables the existing COM proxy lookup
+A controlled private-settings test enabled the existing COM proxy lookup
 cache plus 20 Hz native PC/LR and bounded stack sampling of rendering thread 260.
 The existing 100,000-operation cache regression passes, including retirement,
 host-address reuse and collisions. The baseline env file is backed up and the
@@ -26,7 +207,7 @@ new 135-byte env file is verified by staged/final remote readback. No executable
 resolution, VSync, AA, shader cache or clock setting changed. Sampling overhead
 is logged; this is a hotspot diagnostic and cache trial, not a final benchmark.
 Evidence: `controlled-cache-pc-env-deployment.json` and `frame-analysis-initial.json`
-in that run's directory. Improvement and stable 60 FPS remain unconfirmed.
+in that run's directory. The subsequent result is described above.
 
 A bounded topology audit also confirms std::thread::hardware_concurrency returns
 zero in this SDK, while the guest shim falls back to four. Original WRC4 CPU-count

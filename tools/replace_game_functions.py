@@ -19,6 +19,11 @@ import tempfile
 from supplement_game import ROOT,read_table,write_if_changed,refresh_registry
 FUNCTION=re.compile(r'^void (f_[0-9A-F]{8}(?:_orig)?)\(X86\* c\) \{',re.M)
 C_TOKEN=re.compile(r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|[{}]')
+X87_GROUP=re.compile(
+    r'(^    #if !defined\(RECOMP_WATCH\) && !defined\(RECOMP_UNFUSED_X87_MEMORY\)\n'
+    r'    \{ /\* x87 memory group [^\n]+ \*/\n.*?^    #else\n)(.*?)^    #endif\n',
+    re.M|re.S)
+INSTRUCTION_BLOCK=re.compile(r'^(    /\* [0-9A-F]{8}: [^\n]+ \*/\n)    \{\n.*?^    \}\n',re.M|re.S)
 
 
 def body_end(source:str,match:re.Match)->int:
@@ -39,6 +44,39 @@ def span(source:str,name:str)->tuple[int,int]:
         # definition. Braces inside generated comments and strings do not count.
         return match.start(),body_end(source,match)
     raise ValueError(f'function body {name} is absent')
+
+
+def graft_x87_groups(cached:str,emitted:str)->str:
+    """Use the fresh arithmetic groups without relifting surrounding x87 code."""
+    blocks=list(INSTRUCTION_BLOCK.finditer(cached))
+    edits=[]
+    for group in X87_GROUP.finditer(emitted):
+        original=group[2]
+        shape=list(INSTRUCTION_BLOCK.finditer(original))
+        if len(shape)!=3 or ''.join(m[0] for m in shape)!=original:
+            raise ValueError('invalid emitted x87 memory group fallback')
+        comments=[m[1] for m in shape]
+        matches=[]
+        for i in range(len(blocks)-2):
+            candidate=blocks[i:i+3]
+            if [m[1] for m in candidate]==comments and all(
+                left.end()==right.start() for left,right in zip(candidate,candidate[1:])
+            ):
+                matches.append((candidate[0].start(),candidate[-1].end()))
+        if len(matches)!=1:
+            raise ValueError('x87 group must match one contiguous cached instruction sequence')
+        lo,hi=matches[0]
+        edits.append((lo,hi,group[1]+cached[lo:hi]+'    #endif\n'))
+    if not edits:
+        raise ValueError('selected function has no x87 memory groups')
+    end=0
+    pieces=[]
+    for lo,hi,replacement in sorted(edits):
+        if lo<end:
+            raise ValueError('overlapping x87 group selections')
+        pieces.extend((cached[end:lo],replacement))
+        end=hi
+    return ''.join(pieces)+cached[end:]
 
 
 def addresses(path:Path)->set[int]:
@@ -95,12 +133,17 @@ def _prepare(game:Path,recomp:Path,output:Path,module_name:str,config:Path|None,
     if not regions and not fresh_entries:raise ValueError('no replacement functions configured')
     if any(lo<=a<hi for a in fresh_entries for lo,hi in regions):raise ValueError('full-discovery entries overlap a manual replacement region')
     selected={a for a,_ in regions}|fresh_entries
+    configured_x87={int(a,0) for a in configuration.get('x87_memory_fusion',[])}
+    if configured_x87-fresh_entries:
+        raise ValueError('x87 memory fusion requires full-discovery replacement entries')
     # A module's normal hooks file may name many cached functions. Only the
     # selected definitions are regenerated here; unselected bodies stay exact.
     hooks=set()
     hooks_file=ROOT/'config'/module_name/'hooks.txt'
     if hooks_file.exists():hooks=addresses(hooks_file)
     configured_hooks=hooks&selected
+    if configured_x87&configured_hooks:
+        raise ValueError('x87 memory fusion does not replace whole routines or their ABI')
     configured_regions=list(regions);configured_fresh=set(fresh_entries)
     requested=addresses(only_replace) if only_replace else selected
     if not requested or requested-selected:raise ValueError('--only-replace must name nonempty configured replacement entries')
@@ -129,6 +172,9 @@ def _prepare(game:Path,recomp:Path,output:Path,module_name:str,config:Path|None,
         old_regions=[(int(r['start'],0),int(r['end'],0)) for r in prior['regions']]
         old_fresh={int(a,0) for a in prior['full_discovery_functions']}
         old_selected={a for a,_ in old_regions}|old_fresh
+        old_x87={int(a,0) for a in prior.get('x87_memory_fusion',[])}
+        if (old_x87^configured_x87)-requested:
+            raise ValueError('unrequested x87 memory fusion configuration changed')
         if len({a for a,_ in old_regions})!=len(old_regions) or old_fresh&{a for a,_ in old_regions}:
             raise ValueError('previous replacement region metadata is inconsistent')
         if any(r not in regions for r in old_regions) or not old_fresh<=fresh_entries:
@@ -188,11 +234,15 @@ def _prepare(game:Path,recomp:Path,output:Path,module_name:str,config:Path|None,
         fresh_entries&=requested
     lift=directory/'lift'
     directory.mkdir(parents=True,exist_ok=True)
-    hook_arguments=[]
+    emission_arguments=[]
     if selected_hooks:
         selected_hooks_file=directory/'hooks.txt'
         write_if_changed(selected_hooks_file,''.join(f'{a:08X}\n' for a in sorted(selected_hooks)))
-        hook_arguments=['--hooks',str(selected_hooks_file)]
+        emission_arguments+=['--hooks',str(selected_hooks_file)]
+    if fused:=configured_x87&requested:
+        x87_file=directory/'x87-memory-fusion.txt'
+        write_if_changed(x87_file,''.join(f'{a:08X}\n' for a in sorted(fused)))
+        emission_arguments+=['--fuse-x87-memory',str(x87_file)]
     bodies={}
     def collect(path:Path,requested:set[int],bounds:dict[int,int]|None=None)->None:
         discovered=read_table(path/'src/table.c')
@@ -220,7 +270,7 @@ def _prepare(game:Path,recomp:Path,output:Path,module_name:str,config:Path|None,
         write_if_changed(entries,''.join(f'{a:08X}\n' for a,_ in regions))
         write_if_changed(external,''.join(f'{a:08X}\n' for a in sorted(existing) if not any(lo<=a<hi for lo,hi in regions)))
         command=[str(recomp),'lift',str(image),'--out',str(lift),'--module',module_name+'_replacement','--only-entries','--include-dead','--entries',str(entries),'--external-entries',str(external)]
-        command+=hook_arguments
+        command+=emission_arguments
         if 'image_base' in module:command+=['--image-base',module['image_base']]
         subprocess.run(command,check=True,env=dict(os.environ,RECOMP_NO_GAPSCAN='1'))
         collect(lift,{a for a,_ in regions},dict(regions))
@@ -229,7 +279,7 @@ def _prepare(game:Path,recomp:Path,output:Path,module_name:str,config:Path|None,
         write_if_changed(emission,''.join(f'{a:08X}\n' for a in sorted(fresh_entries)))
         write_if_changed(links,''.join(f'{a:08X}\n' for a in sorted(existing)))
         command=[str(recomp),'lift',str(image),'--out',str(fresh),'--module',module_name+'_selected','--include-dead','--emit-only',str(emission),'--link-entries',str(links)]
-        command+=hook_arguments
+        command+=emission_arguments
         extra=ROOT/'config'/module_name/'entries.txt'
         if extra.exists():command+=['--entries',str(extra)]
         if 'image_base' in module:command+=['--image-base',module['image_base']]
@@ -251,7 +301,12 @@ def _prepare(game:Path,recomp:Path,output:Path,module_name:str,config:Path|None,
             if not matches:continue
             if len(matches)!=1:raise ValueError(f'cached source has duplicate definitions for {name}')
             lo,hi=span(text,matches[0])
-            chunks[path]=text[:lo]+bodies[a]+text[hi:];break
+            body=bodies[a]
+            if a in configured_x87:
+                cached=path.read_text()
+                start,end=span(cached,name)
+                body=graft_x87_groups(cached[start:end],body)
+            chunks[path]=text[:lo]+body+text[hi:];break
         else:raise ValueError(f'cached source body {name} is absent')
     mappings=dict(prior_mappings)
     for path,text in chunks.items():
@@ -276,7 +331,9 @@ def _prepare(game:Path,recomp:Path,output:Path,module_name:str,config:Path|None,
         'replacement_header_sha256':sha(directory/'src/funcs.h'),
         'regions':[{'start':hex(a),'end':hex(b)} for a,b in configured_regions],
         'full_discovery_functions':[hex(a) for a in sorted(configured_fresh)],
-        'hooks':[hex(a) for a in sorted(configured_hooks)],'sources':[mappings[k] for k in sorted(mappings)]},indent=2)+'\n')
+        'hooks':[hex(a) for a in sorted(configured_hooks)],
+        **({'x87_memory_fusion':[hex(a) for a in sorted(configured_x87)]} if configured_x87 else {}),
+        'sources':[mappings[k] for k in sorted(mappings)]},indent=2)+'\n')
     return len(requested),len(chunks)
 
 
